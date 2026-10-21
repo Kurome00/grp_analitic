@@ -23,6 +23,8 @@
 import re
 from typing import Dict, Optional, Sequence
 
+from core.lifetimes import date_key
+
 EMPTY = '—'
 
 # Результат проверки — один из двух исходов, как в протоколе.
@@ -245,3 +247,81 @@ def table_index(key: str) -> int:
     чтение строки не сломается.
     """
     return 1 + [column for column, _label, _width in TABLE_COLUMNS].index(key)
+
+
+# Значения, которые можно показать на графике изменений: (ключ, подпись).
+# «Режим» — значение параметра при проверке, «факт» — что показала проверка.
+CHART_VALUES = (
+    ('fact_max', 'Факт макс'),
+    ('fact_min', 'Факт мин'),
+    ('mode', 'Режим'),
+)
+
+
+def filter_checks(rows, equipment: str = '', parameter: str = '',
+                  date_from=None, date_to=None) -> list:
+    """Проверки, подходящие под фильтр оборудования, параметра и дат.
+
+    equipment и parameter — точное значение без учёта регистра (их выбирают
+    из списка значений самих проверок, поэтому подстрока здесь смешала бы
+    «ПЗК» и «ПЗК-1»); пустая строка — без ограничения. date_from/date_to —
+    (год, месяц, день), как их возвращает core.lifetimes.date_key. Запись
+    без разбираемой даты при заданном диапазоне не показывается: проверить
+    её принадлежность нечем.
+    """
+    wanted_equipment = str(equipment or '').strip().lower()
+    wanted_parameter = str(parameter or '').strip().lower()
+    matched = []
+    for row in rows:
+        if (wanted_equipment
+                and value(row, 'equipment').strip().lower() != wanted_equipment):
+            continue
+        if (wanted_parameter
+                and value(row, 'parameter').strip().lower() != wanted_parameter):
+            continue
+        if date_from is not None or date_to is not None:
+            key = date_key(value(row, 'check_date'))
+            if key is None:
+                continue
+            if date_from is not None and key < date_from:
+                continue
+            if date_to is not None and key > date_to:
+                continue
+        matched.append(row)
+    return matched
+
+
+def chart_points(rows, parameter: str, value_key: str = 'fact_max',
+                 equipment: str = '') -> list:
+    """Точки графика изменений: значения параметра по датам.
+
+    Возвращает словари {date, date_text, equipment, value, tol_min, tol_max,
+    result}, отсортированные по дате. Строки без числового значения выбранной
+    графы и без разбираемой даты пропускаются: на графике им нечего показать.
+    parameter и equipment сравниваются точно — их присылает список значений
+    из самих проверок, поэтому подстрока здесь смешала бы разные параметры.
+    """
+    wanted = str(parameter or '').strip()
+    wanted_equipment = str(equipment or '').strip()
+    points = []
+    for row in rows:
+        if wanted and value(row, 'parameter') != wanted:
+            continue
+        if wanted_equipment and value(row, 'equipment') != wanted_equipment:
+            continue
+        key = date_key(value(row, 'check_date'))
+        number = to_number(value(row, value_key))
+        if key is None or number is None:
+            continue
+        points.append({
+            'date': key,
+            'date_text': date_text(value(row, 'check_date')),
+            'equipment': value(row, 'equipment'),
+            'value': number,
+            'tol_min': to_number(value(row, 'tolerance_min')),
+            'tol_max': to_number(value(row, 'tolerance_max')),
+            'result': value(row, 'result'),
+        })
+    points.sort(key=lambda point: (point['date'], point['equipment'],
+                                   point['value']))
+    return points

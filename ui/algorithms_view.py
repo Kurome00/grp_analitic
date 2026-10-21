@@ -4,9 +4,7 @@
 из каких данных он получен, какая формула применена и какие данные отсутствовали
 (с явной пометкой, что соответствующий коэффициент принят равным 1).
 """
-import copy
 import tkinter as tk
-from datetime import date
 from tkinter import messagebox, ttk
 
 from core.config import FULL_CHECK_TERM
@@ -28,7 +26,6 @@ from ui.widgets_calc import (
     TEXT,
     TINT_BAD,
     TINT_GOOD,
-    TINT_MANUAL,
     TINT_PART,
     TINT_SKIP,
     TINT_WARN,
@@ -39,7 +36,6 @@ from ui.widgets_calc import (
     card_title,
     fit_table,
     head_row,
-    note,
     restore_theme,
     table,
 )
@@ -49,7 +45,6 @@ from logic.algorithms import (
     DAMAGE_MARKERS,
     DEADLINE_ALGORITHMS,
     FAILURE_MARKERS,
-    GRPResourceCalculator,
     POOR_REPAIR_MARKERS,
     PRIMARY_ALGORITHM,
     AlgorithmParams,
@@ -58,13 +53,9 @@ from logic.algorithms import (
     classify_critical,
     critical_short_title,
     critical_title,
-    driving_part,
     num,
-    signed_years,
     weak_link_elements,
 )
-
-MUTED = SUB
 
 # Ширина ленты методик. Плитка должна вмещать «Алгоритм N», короткое имя и
 # остаток в одну строку каждое, иначе лента растёт в высоту и методики
@@ -110,76 +101,6 @@ def _darken(hex_color, factor=0.85):
     except (ValueError, IndexError):
         return hex_color
     return '#%02x%02x%02x' % (int(r * factor), int(g * factor), int(b * factor))
-
-
-def _bound_text(value):
-    """Граница диапазона в сообщении: «0», «1», «0,05» — без лишних нулей."""
-    return num(value, 0 if float(value).is_integer() else 2)
-
-
-def _range_text(lo, hi):
-    """Подпись диапазона рядом с полем: «0…1» или «больше 0»."""
-    if hi is None:
-        return f'больше {_bound_text(lo)}'
-    return f'{_bound_text(lo)}…{_bound_text(hi)}'
-
-
-def _manual_text(value):
-    """Ручной K в поле: «0,85» вместо «0,850» — лишние нули только мешают."""
-    if value is None:
-        return ''
-    return f'{float(value):.4f}'.rstrip('0').rstrip('.').replace('.', ',')
-
-
-def parse_coefficient(raw, label, lo=0.0, hi=1.0, allow_empty=True):
-    """Поле коэффициента → (значение, текст ошибки).
-
-    Пустая строка — «считать по формуле»: (None, ''). Значение вне диапазона
-    (или не число) не принимается: значение None и текст, по которому поле
-    подсвечивается. Разбор вынесен из окна, чтобы проверялся тестами без Tk.
-
-    hi=None — верхней границы нет, и нижняя берётся строго («больше 0»):
-    так проверяется T_макс, он измеряется годами, а не долями единицы.
-    """
-    text = (raw or '').strip().replace(',', '.')
-    if not text:
-        return None, '' if allow_empty else f'{label}: укажите значение'
-    limit = _range_text(lo, hi)
-    try:
-        value = float(text)
-    except ValueError:
-        return None, f'{label}: нужно число {limit}'
-    if value < lo or (hi is None and value == lo) \
-            or (hi is not None and value > hi):
-        return None, f'{label}: допускается {limit}'
-    return value, ''
-
-
-# Поля панели «Коэффициенты методики»: (поле, подпись, разрядность, назначение,
-# нижняя граница, верхняя граница). Все коэффициенты принимаются от 0 до 1;
-# верхняя граница None означает «строго больше нижней» (T_макс — срок в годах).
-WEIGHT_FIELDS = (
-    ('alpha_fail', 'α · отказ', 2, 'k повр = 1 − α·N_отказ − β·N_повр',
-     0.0, 1.0),
-    ('beta_damage', 'β · повреждение', 2, 'повреждения слабее отказов (α > β)',
-     0.0, 1.0),
-    ('theta_conditions', 'θ · условия', 2, 'K эксл = 1 − θ·(1 − Усл/Усл.норм)',
-     0.0, 1.0),
-    ('delta_repair', 'δ · ремонт', 2, 'K рем = 1 − δ·(1 − Рем/Рем.норм)',
-     0.0, 1.0),
-    ('reserve', 'K запаса', 2, 'T диагн = min(Z_ГРП·K_запаса; T_макс)',
-     0.0, 1.0),
-    ('max_diag_interval', 'T_макс', 1,
-     'верхняя граница междиагностического интервала', 0.0, None),
-)
-
-# Ручные поправки: пустое поле — считать по формуле методики.
-MANUAL_FIELDS = (
-    ('k_state_manual', 'K сост', 'вместо расчёта по протоколу диагностики'),
-    ('k_cond_manual', 'K эксл (K усл)', 'вместо расчёта по режимной карте'),
-    ('k_repair_manual', 'K рем', 'вместо оценки по виду ремонта'),
-    ('k_fail_manual', 'k повр', 'вместо 1 − α·N_отказ − β·N_повр'),
-)
 
 
 def _part_residual(part):
@@ -228,182 +149,14 @@ def _counted_parts(element):
 
 
 def _pick_parts(element):
-    """Что менять у элемента: одна запчасть — та, что держит ресурс элемента.
+    """Запчасть, которая держит ресурс элемента: с наименьшим остатком.
 
-    Это запчасть с наименьшим остатком (её же показывает отчёт как
-    «определяющую»). Раньше сюда попадали все просроченные запчасти сразу, и шаг
-    продления выглядел как требование менять пол-элемента, хотя срок двигает
-    только самая изношенная: остальные истекают позже.
+    Её же показывает отчёт как «определяющую». Остальные запчасти истекают
+    позже и в карточке «Скоро нужно менять» не дублируются — полный список
+    замен к выбранному горизонту есть на вкладке «Срок замены».
     """
     parts = _counted_parts(element)
     return sorted(parts, key=_part_residual)[:1]
-
-
-def _parts_text(parts, limit=3):
-    """Перечень запчастей для строки: первые несколько и сколько ещё."""
-    names = [str(d.get('name')) for d in parts]
-    if not names:
-        return '—'
-    shown = ', '.join(names[:limit])
-    return shown if len(names) <= limit else f'{shown} и ещё {len(names) - limit}'
-
-
-def counted_part_keys(payload):
-    """Учитываемые запчасти ГРП парами (equipment_id, name).
-
-    Имя запчасти — единственная связь между payload и element.details: в
-    подробностях расчёта лежат те же имена (logic/algorithms.py, _active_details).
-    """
-    keys = set()
-    for equipment in payload or []:
-        equipment_id = equipment.get('equipment_id')
-        for detail in equipment.get('details') or []:
-            if _is_counted_part({'norm': detail.get('norm_years')}):
-                keys.add((equipment_id, detail.get('name')))
-    return keys
-
-
-def simulate_with_renewed(number, payload, params, coefficients, renewed):
-    """Пересчёт методики, если названные запчасти заменены сегодня.
-
-    renewed — пары (equipment_id, name): меняется одна названная запчасть, а не
-    весь узел. Иначе прирост в шаге продления обещал бы одно, а считался бы по
-    замене всего оборудования.
-
-    Идёт через настоящий движок, а не через копию формул: иначе лестница
-    продления разошлась бы с расчётом при любой правке методики.
-    """
-    payload = copy.deepcopy(payload or [])
-    today = date.today().isoformat()
-    for equipment in payload:
-        equipment_id = equipment.get('equipment_id')
-        for detail in equipment.get('details') or []:
-            if not _is_counted_part({'norm': detail.get('norm_years')}):
-                continue
-            if (equipment_id, detail.get('name')) in renewed:
-                detail['install_date'] = today
-    calculator = GRPResourceCalculator(None, params, coefficients)
-    return getattr(calculator, f'calculate_algorithm_{number}')(payload)
-
-
-def extension_step_limit(payload):
-    """Сколько шагов замен считаем: по числу запчастей, но не больше предела.
-
-    Шагов нужно не меньше, чем учитываемых запчастей в ГРП: пока срок держит
-    запчасть за запчастью, лестница на двенадцати шагах обрывалась бы на
-    середине и сообщала, что продлить больше нельзя, хотя менять осталось ещё.
-    """
-    return max(EXTENSION_STEPS,
-               min(len(counted_part_keys(payload)) + 1, EXTENSION_STEPS_MAX))
-
-
-def _ladder_candidate(result, seen):
-    """Ближайшая к замене запчасть среди слабых звеньев: (элемент, запчасть).
-
-    Слабых звеньев обычно несколько: если у элементов срок истекает в один день,
-    замена запчасти одного из них не двигает общий срок — минимум держит другой.
-    Поэтому кандидат перебирается по всем слабым звеньям, а уже заменённые
-    запчасти пропускаются: у одного узла изношенных запчастей может быть
-    несколько, и каждая — отдельный шаг.
-    """
-    for element in weak_link_elements(result.used_elements):
-        picked = _pick_parts(element)
-        if not picked:
-            continue
-        part = picked[0]
-        if (element.equipment_id, part.get('name')) not in seen:
-            return element, part
-    return None, None
-
-
-def build_extension_ladder(number, payload, params, coefficients, result,
-                           limit=None):
-    """Лестница продления: замена каких запчастей что даёт, шаг за шагом.
-
-    Шаг — замена запчастей текущего слабого звена. Оборудование здесь не
-    меняется: замена узла целиком остаётся отдельной операцией в журнале замен
-    (db/database_pg.py, replace_equipment_completely).
-
-    Шаг набирает столько запчастей, сколько нужно, чтобы срок действительно
-    сдвинулся: у просроченного элемента изношенных запчастей бывает несколько, а
-    у совпавших по сроку слабых звеньев срок держит каждое — от замены одной
-    запчасти результат не меняется. Обычный случай — одна запчасть за шаг.
-
-    Если замена запчастей срок не двигает вовсе, лестница — один шаг с
-    «parts_ineffective»: «no_parts» — учитываемых запчастей в ГРП нет,
-    «weak_without_parts» — они есть, но слабое звено держит срок не по ним.
-    """
-    steps = []
-    if result is None or result.error or not result.used_elements:
-        return steps
-    weak = weak_link_elements(result.used_elements)[0]
-    all_parts = counted_part_keys(payload)
-    if limit is None:
-        limit = extension_step_limit(payload)
-    probe = (simulate_with_renewed(number, payload, params, coefficients, all_parts)
-             if all_parts else None)
-    picked = _pick_parts(weak)
-    if probe is None or abs(probe.result - result.result) <= 1e-9:
-        # Либо учитываемых запчастей в ГРП нет, либо замена всех их срок не
-        # изменила: методика считает ресурс по оборудованию, а не по износу
-        # запчастей. Менять по расчёту нечего.
-        return [{'element': weak, 'parts': picked,
-                 'before': result.result, 'after': result.result, 'gain': 0.0,
-                 'stuck': True, 'parts_ineffective': True,
-                 'no_parts': not all_parts,
-                 'weak_without_parts': bool(all_parts) and not picked}]
-
-    renewed, seen = set(), set()
-    sim = simulate_with_renewed(number, payload, params, coefficients, renewed)
-    for _ in range(limit):
-        if sim.error or not sim.used_elements:
-            break
-        element, part = _ladder_candidate(sim, seen)
-        if part is None:
-            # Все слабые звенья обойдены: менять у них больше нечего.
-            steps.append({'element': weak_link_elements(sim.used_elements)[0],
-                          'parts': [], 'before': sim.result, 'after': sim.result,
-                          'gain': 0.0, 'stuck': True})
-            break
-        owner, parts, units = element, [], [element.name]
-        after = sim
-        while True:
-            key = (element.equipment_id, part.get('name'))
-            renewed.add(key)
-            seen.add(key)
-            parts.append(part)
-            after = simulate_with_renewed(number, payload, params, coefficients,
-                                          renewed)
-            if after.result > sim.result + 1e-9:
-                break
-            element, part = _ladder_candidate(after, seen)
-            if part is None:
-                break
-            if element.name not in units:
-                units.append(element.name)
-        gain = after.result - sim.result
-        steps.append({'element': owner, 'units': units, 'parts': parts,
-                      'before': sim.result, 'after': after.result, 'gain': gain,
-                      'stuck': gain <= 0})
-        sim = after
-    return steps
-
-
-def _step_head_text(step):
-    """Что даёт шаг: «замена запчасти «X» в «РДБК-1М-50/35» даёт +1 год 2 мес»."""
-    names = [str(part.get('name')) for part in step.get('parts') or []]
-    if not names:
-        return ''
-    listed = ', '.join(f'«{name}»' for name in names[:2])
-    if len(names) > 2:
-        listed += f' и ещё {len(names) - 2}'
-    units = [str(name) for name in (step.get('units') or [step['element'].name])]
-    where = ', '.join(f'«{name[:40]}»' for name in units[:2])
-    if len(units) > 2:
-        where += f' и ещё {len(units) - 2}'
-    what = 'запчасти' if len(names) == 1 else 'запчастей'
-    return (f'замена {what} {listed} в {where} даёт '
-            f'+{years_to_text(step["gain"])}')
 
 
 def _last_replacement_on(journal):
@@ -454,11 +207,6 @@ def _due_date(years):
     return expiry_date(years).isoformat()
 
 
-def _due_text(years):
-    """Та же дата, но для фразы: «07.10.2029» — в предложении ISO читается плохо."""
-    return expiry_date(years).strftime('%d.%m.%Y')
-
-
 def _canvas_round_rect(canvas, x1, y1, x2, y2, radius, **kwargs):
     """Скруглённый прямоугольник на Canvas — у Tkinter нет create_round_rect."""
     radius = max(0.0, min(radius, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
@@ -482,15 +230,6 @@ PART_NORM_YEARS = 5.0
 # (Алгоритм 4, где остаток измеряется годами до полной проверки) список был
 # бы пустым и выглядел бы как ошибка.
 SOON_HORIZON = 1.0
-# Продление: ползунок задаёт нужный срок в годах от сегодня (до 20 лет — это
-# предел полной проверки), и сколько шагов замен максимум считаем.
-# Шагов нужно не меньше, чем учитываемых запчастей в ГРП: пока срок держит
-# запчасть за запчастью, лестница на двенадцати шагах обрывалась бы на середине
-# и сообщала, что продлить больше нельзя, хотя менять осталось ещё.
-# Верхняя граница — чтобы очень большой ГРП не считался минутами.
-EXTENSION_MAX = 20.0
-EXTENSION_STEPS = 12
-EXTENSION_STEPS_MAX = 60
 
 CONSERVATIVE_SCALE = (
     'Это срок до полной проверки оборудования (норма элемента '
@@ -693,22 +432,18 @@ class AlgorithmsWindow:
     """
 
     def __init__(self, parent, db, grp_id, equipment_data, grp_name=None,
-                 params: AlgorithmParams = None, on_params=None,
                  container=None, on_close=None):
         self.parent = parent
         self.db = db
         self.grp_id = grp_id
         self.grp_name = grp_name or f'ГРП №{grp_id}'
         self.equipment_data = equipment_data or []
-        # on_params вызывается при каждом пересчёте с новыми коэффициентами:
-        # главное окно запоминает их, чтобы Word-отчёт считался с теми же
-        # значениями, что показаны здесь.
-        self._on_params = on_params
         self._on_close = on_close
-        self.params = copy.deepcopy(params) if params else AlgorithmParams()
+        # Коэффициенты методики фиксированы значениями по умолчанию: в окне
+        # нет полей для их ручной правки.
+        self.params = AlgorithmParams()
         self.results = {}
         self.warnings = []
-        self.journal = {}
         self._closed = False
 
         # Таблицы рисуются темой clam: тема Windows не даёт задать им цвет.
@@ -768,7 +503,6 @@ class AlgorithmsWindow:
         self._build_header()
         self.notebook = ttk.Notebook(self.window, style='Calc.TNotebook')
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=14, pady=(12, 14))
-        self._build_algorithm_bar()
 
         # Методики переключаются вертикальной лентой слева, а не вкладками
         # ноутбука: их пять, они равноправны и должны быть видны одновременно,
@@ -779,17 +513,8 @@ class AlgorithmsWindow:
         self.tab_horizon = tk.Frame(self.notebook, bg=BG)
         self.notebook.add(self.tab_horizon, text='  Срок замены  ')
 
-        self.tab_coefficients = tk.Frame(self.notebook, bg=BG)
-        self.notebook.add(self.tab_coefficients, text='  Коэффициенты  ')
-
-        self.tab_inputs = tk.Frame(self.notebook, bg=BG)
-        self.notebook.add(self.tab_inputs, text='  Исходные данные  ')
-
-        self._algo_var = tk.IntVar(value=PRIMARY_ALGORITHM)
         self._build_algorithms_tab()
         self._build_horizon_tab()
-        self._build_coefficients_tab()
-        self._build_inputs_tab()
 
     def _build_header(self):
         header = tk.Frame(self.window, bg='#ffffff', highlightbackground=LINE,
@@ -817,30 +542,6 @@ class AlgorithmsWindow:
         """Подписи методик для выпадающих списков: пять штук, номера 1-5."""
         return [f'{algo_label(i)} · {ALGORITHM_TITLES[i]}' for i in range(5)]
 
-    def _build_algorithm_bar(self):
-        """Переключатель методики для детальных вкладок."""
-        bar = tk.Frame(self.window, bg=BG)
-        bar.pack(fill=tk.X, padx=14, pady=(10, 0))
-
-        left = tk.Frame(bar, bg=BG)
-        left.pack(side=tk.LEFT)
-        tk.Label(left, text='Методика', bg=BG, fg=TEXT,
-                 font=F_TABLE_B).pack(side=tk.LEFT, padx=(0, 10))
-        chooser = ttk.Combobox(left, state='readonly', width=52,
-                               values=self._algo_choices(),
-                               font=F_BODY, style='Calc.TCombobox')
-        chooser.current(PRIMARY_ALGORITHM)
-        chooser.bind('<<ComboboxSelected>>', self._on_algorithm_changed)
-        chooser.pack(side=tk.LEFT)
-        self._combo_algo = chooser
-
-        self.algo_hint = tk.Label(bar, text='', bg=BG, fg=TEXT, font=F_BODY)
-        self.algo_hint.pack(side=tk.LEFT, padx=14)
-
-    def _on_algorithm_changed(self, _event=None):
-        self._algo_var.set(self._combo_algo.current())
-        self.render_coefficients()
-
     # ------------------------------------------------- Вертикальные вкладки
 
     def _build_algorithms_tab(self):
@@ -851,16 +552,14 @@ class AlgorithmsWindow:
         self.algo_values, self.algo_metas, self.algo_notes = {}, {}, {}
         self.algo_trees, self.algo_recommends = {}, {}
         self.soon_trees, self.soon_counts = {}, {}
-        self.ext_sliders, self.ext_trees = {}, {}
-        self.ext_head, self.ext_targets, self.ext_notes = {}, {}, {}
         self.algo_panes, self.algo_tabs = [], []
+        # Панели методик собираются при первом показе: пять панелей с
+        # таблицами раскладываются около секунды, и экран открывался с
+        # заметным зависанием. Лента, значения и расчёт готовы сразу.
+        self._built_panes = set()
         self._selected_algorithm = PRIMARY_ALGORITHM
         self._payload = []
         self._coefficients_now = {}
-        self._ladders = {}
-        # Сколько шагов разрешено лестнице продления: у каждой методики своё
-        # число элементов, и обрыв по лимиту надо отличать от «продлить нечем».
-        self._ladder_limit = {}
 
         # Лента методик. Плитки компактные и не переносятся: пять методик
         # должны помещаться в ленту целиком при любой высоте окна, иначе
@@ -873,11 +572,24 @@ class AlgorithmsWindow:
 
         holder = tk.Frame(wrap, bg=BG)
         holder.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 0))
-        for number in range(5):
-            pane = Pane(holder, pady=(0, 14))
-            self.algo_panes.append(pane)
-            self._build_algorithm_pane(pane, number)
+        for _number in range(5):
+            self.algo_panes.append(Pane(holder, pady=(0, 14)))
+        self._build_pane(PRIMARY_ALGORITHM)
         self._select_algorithm(PRIMARY_ALGORITHM)
+
+    def _build_pane(self, number):
+        """Собрать панель методики при первом показе.
+
+        Остальные панели остаются пустыми, пока пользователь не перейдёт на
+        них: строить и раскладывать пять панелей заранее — это секунда
+        ожидания при каждом открытии расчёта.
+        """
+        if number in self._built_panes:
+            return
+        self._build_algorithm_pane(self.algo_panes[number], number)
+        self._built_panes.add(number)
+        if self.results:
+            self._render_algorithm_pane(number)
 
     def _build_vertical_tab(self, parent, number):
         """Плитка методики в ленте: номер, короткое имя и остаток."""
@@ -925,14 +637,28 @@ class AlgorithmsWindow:
     def _select_algorithm(self, number):
         """Показывает панель методики и перекрашивает ленту."""
         self._selected_algorithm = number
-        self._algo_var.set(number)
+        self._build_pane(number)
         for pane in self.algo_panes:
             pane.pack_forget()
         self.algo_panes[number].pack(fill=tk.BOTH, expand=True)
         self.algo_panes[number].to_top()
         self._paint_algo_tabs()
-        if self.results:
-            self._render_extension(number)
+
+    def _update_algo_badge(self, number):
+        """Остаток методики в ленте.
+
+        Лента показывает все пять методик сразу, поэтому её значение
+        обновляется, даже если панель методики ещё не открывали и не собирали.
+        """
+        badge = self.algo_tabs[number]['badge']
+        result = self.results.get(number) if self.results else None
+        if result is None:
+            badge.config(text='—', fg=SUB)
+        elif result.error:
+            badge.config(text='ошибка', fg=BAD)
+        else:
+            badge.config(text=years_to_text(result.result),
+                         fg=self._color(result.result))
 
     def _paint_algo_tabs(self):
         """Активная методика — белой плиткой с полосой, остальные приглушены."""
@@ -952,7 +678,7 @@ class AlgorithmsWindow:
             tab['title'].config(bg=bg, fg=TEXT if selected else SUB)
 
     def _build_algorithm_pane(self, tab, number):
-        """Панель одной методики: остаток, список замен и продление срока."""
+        """Панель одной методики: остаток, список замен и разбор расчёта."""
         body = tab.body
 
         top = card(body)
@@ -981,7 +707,6 @@ class AlgorithmsWindow:
         self.algo_notes[number].pack(anchor=tk.W, pady=(6, 0))
 
         self._build_soon_card(body, number)
-        self._build_extension_card(body, number)
         self._build_elements_card(body, number)
 
     # ------------------------------------------------- Скоро нужно менять
@@ -1064,232 +789,6 @@ class AlgorithmsWindow:
             text=f'{len(due)} из {len(used)} элементов', fg=BAD if due else GOOD)
         fit_table(tree, rows)
 
-    # ------------------------------------------------------------ Продление
-
-    def _build_extension_card(self, parent, number):
-        """Ползунок цели продления и список того, что придётся заменить."""
-        box = card(parent)
-        box.pack(fill=tk.X, pady=(12, 0))
-
-        head = head_row(box)
-        card_title(head, 'Продление срока').pack(side=tk.LEFT)
-        self.ext_head[number] = tk.Label(head, text='', bg=CARD, fg=SUB,
-                                         font=F_BODY, justify=tk.LEFT)
-        self.ext_head[number].pack(side=tk.LEFT, padx=14)
-
-        self.ext_targets[number] = tk.Label(box, text='', bg=CARD, fg=TEXT,
-                                            font=('Segoe UI', 13, 'bold'),
-                                            justify=tk.LEFT, anchor=tk.W)
-        self.ext_targets[number].pack(fill=tk.X, padx=18, pady=(6, 0))
-        self.ext_notes[number] = tk.Label(box, text='', bg=CARD, fg=SUB,
-                                          font=F_BODY, justify=tk.LEFT,
-                                          anchor=tk.W)
-        self.ext_notes[number].pack(fill=tk.X, padx=18, pady=(2, 0))
-
-        self.ext_trees[number] = _tree_hier(
-            box,
-            columns=('Категория', 'Запчасть', 'Срок сейчас',
-                     'Срок после замены', 'Прирост'),
-            widths={'Категория': 130, 'Запчасть': 330, 'Срок сейчас': 130,
-                    'Срок после замены': 150, 'Прирост': 115},
-            height=3,
-        )
-        for tag, color in (('step', TINT_PART), ('last', TINT_GOOD),
-                           ('stuck', TINT_WARN)):
-            self.ext_trees[number].tag_configure(tag, background=color)
-
-        slider_row = tk.Frame(box, bg=CARD)
-        slider_row.pack(fill=tk.X, padx=18, pady=(10, 14))
-        caption = tk.Frame(slider_row, bg=CARD)
-        caption.pack(fill=tk.X, pady=(0, 2))
-        tk.Label(caption, text='Хочу продлить', bg=CARD, fg=TEXT,
-                 font=F_TABLE_B).pack(side=tk.LEFT)
-        tk.Label(caption, text='— сколько лет должно остаться от сегодня',
-                 bg=CARD, fg=SUB, font=F_BODY).pack(side=tk.LEFT, padx=(6, 0))
-        self.ext_sliders[number] = HorizonSlider(
-            slider_row, EXTENSION_MAX, HORIZON_SNAP,
-            command=lambda _value, n=number: self._render_extension(n))
-        self.ext_sliders[number].pack(fill=tk.X, expand=True)
-        self.ext_sliders[number].set(0.0)
-
-    def _simulate(self, number, renewed):
-        """Пересчёт методики с условно заменёнными запчастями.
-
-        renewed — пары (equipment_id, name): меняется названная запчасть, а не
-        весь узел.
-        """
-        return simulate_with_renewed(number, self._payload, self.params,
-                                     self._coefficients_now, renewed)
-
-    def _extension_ladder(self, number):
-        """Лестница: какая замена запчастей что даёт, шаг за шагом.
-
-        Считается один раз на методику и кэшируется, иначе на каждое движение
-        ползунка пришлось бы гонять пересчёт заново.
-        """
-        if number in self._ladders:
-            return self._ladders[number]
-        limit = extension_step_limit(self._payload)
-        self._ladder_limit[number] = limit
-        steps = build_extension_ladder(number, self._payload, self.params,
-                                       self._coefficients_now,
-                                       self.results.get(number), limit)
-        self._ladders[number] = steps
-        return steps
-
-    def _render_extension(self, number):
-        """Показывает шаги до цели ползунка и итог продления."""
-        target = float(self.ext_sliders[number].get())
-        tree = self.ext_trees[number]
-        tree.delete(*tree.get_children())
-        result = self.results.get(number)
-        steps = self._extension_ladder(number)
-        head, hint = self.ext_head[number], self.ext_notes[number]
-
-        if result is None or result.error:
-            head.config(text='')
-            hint.config(text='', fg=SUB)
-            self.ext_targets[number].config(text='', fg=TEXT)
-            fit_table(tree, 0)
-            return
-
-        if not steps:
-            head.config(text='')
-            self.ext_targets[number].config(
-                text='продлить нечем: в расчёт не вошёл ни один элемент', fg=BAD)
-            hint.config(text='', fg=SUB)
-            fit_table(tree, 0)
-            return
-
-        first = steps[0]
-        if first.get('parts_ineffective'):
-            if first.get('no_parts'):
-                head.config(text=f'в расчёте нет запчастей с нормой '
-                                 f'{num(PART_NORM_YEARS, 0)} лет — менять по '
-                                 f'этой методике нечего')
-            elif first.get('weak_without_parts'):
-                head.config(text=f'срок держит «{first["element"].name[:40]}»: '
-                                 f'заменяемых запчастей с нормой '
-                                 f'{num(PART_NORM_YEARS, 0)} лет у него нет — '
-                                 f'менять нечего')
-            else:
-                head.config(text='замена запчастей срок не двигает — его держит '
-                                 'назначенный срок службы, а не износ запчастей')
-        elif first['gain'] > 0:
-            head.config(text=_step_head_text(first))
-        else:
-            reach = max(step['after'] for step in steps) - result.result
-            if reach > 1e-9:
-                head.config(text=f'слабых звеньев сразу несколько: меняем '
-                                 f'запчасти по условию, всего '
-                                 f'+{years_to_text(reach)}')
-            else:
-                head.config(text='замена запчастей срок не двигает — его держит '
-                                 'назначенный срок службы, а не износ запчастей')
-
-        # Ползунок задаёт нужный срок от сегодняшнего дня, а не прибавку к
-        # текущему: «продлить на 3 года» — чтобы от сегодня оставалось 3 года.
-        goal = target
-        needed, reach = [], result.result
-        for step in steps:
-            if reach >= goal - 1e-9:
-                break
-            needed.append(step)
-            reach = step['after']
-
-        for index, step in enumerate(needed, 1):
-            last = index == len(needed)
-            tree.insert('', tk.END, text=f'{index}. {step["element"].name[:64]}',
-                        tags=('stuck' if step['stuck']
-                              else 'last' if last and reach >= goal - 1e-9
-                              else 'step',),
-                        values=(
-                            critical_title(step['element'].critical_key)
-                            if step['element'].critical_key else '—',
-                            _parts_text(step['parts']),
-                            years_to_text(step['before']),
-                            years_to_text(step['after']),
-                            f'+{years_to_text(step["gain"])}',
-                        ))
-
-        if target <= 0:
-            self.ext_targets[number].config(
-                text=f'Сейчас срок {years_to_text(result.result)} — сдвиньте '
-                     f'ползунок, чтобы увидеть, что менять', fg=SUB)
-            hint.config(text='Продление считается заменой запчастей слабого звена: '
-                             'сначала самые изношенные, по одной за раз, пока не '
-                             'наберётся срок.', fg=SUB)
-            fit_table(tree, len(needed))
-            return
-
-        if result.result >= goal - 1e-9:
-            # Срок и так больше заданного: продлевать нечего, замен не будет.
-            self.ext_targets[number].config(
-                text=f'Нужно {years_to_text(target)} от сегодня — срок уже '
-                     f'{years_to_text(result.result)}: замен не нужно', fg=GOOD)
-            hint.config(text=f'К {_due_text(goal)} срок ещё не истекает: '
-                             f'ближайшая замена — '
-                             f'{years_to_text(result.result)} от сегодня.', fg=SUB)
-        elif reach >= goal - 1e-9:
-            self.ext_targets[number].config(
-                text=f'Нужно {years_to_text(target)} от сегодня '
-                     f'(до {_due_text(goal)}): замен {len(needed)}', fg=GOOD)
-            hint.config(text=f'Сейчас срок {years_to_text(result.result)}, '
-                             f'после этих замен — {years_to_text(reach)}.', fg=SUB)
-        else:
-            gained = max(0.0, reach - result.result)
-            self.ext_targets[number].config(
-                text=f'Нужно {years_to_text(target)} от сегодня, но замены '
-                     f'дают максимум {years_to_text(reach)} '
-                     f'(+{years_to_text(gained)})', fg=WARN)
-            # Собственного срока у оборудования нет, поэтому «менять
-            # оборудование целиком» здесь предлагать нечего: предел задают
-            # запчасти и срок полной проверки.
-            limit = self._ladder_limit.get(number) or 0
-            # Обрыв по лимиту — это когда шагов набралось ровно столько,
-            # сколько разрешено, и последний из них ещё двигал срок. Шаг без
-            # прироста означает, что лестница остановилась сама: заменять
-            # больше нечего.
-            capped = limit and len(steps) >= limit and not steps[-1].get('stuck')
-            if steps[0].get('parts_ineffective'):
-                if steps[0].get('no_parts'):
-                    hint.config(
-                        text=f'В расчёте нет заменяемых запчастей с нормой '
-                             f'{num(PART_NORM_YEARS, 0)} лет — срок считается по '
-                             f'оборудованию. Заведите запчасти во вкладке '
-                             f'«Запчасти»: тогда продление будет считаться по '
-                             f'ним.', fg=SUB)
-                elif steps[0].get('weak_without_parts'):
-                    hint.config(
-                        text=f'Срок держит «{steps[0]["element"].name[:40]}»: '
-                             f'заменяемых запчастей с нормой '
-                             f'{num(PART_NORM_YEARS, 0)} лет у него нет, поэтому '
-                             f'замена запчастей срок не поднимает. Дальше срок '
-                             f'назначается диагностированием: T диагн. = '
-                             f'{years_to_text(result.next_diagnosis)}.', fg=SUB)
-                else:
-                    hint.config(
-                        text=f'Замена запчастей срок не двигает: он упирается в '
-                             f'назначенный срок службы, а не в износ запчастей. '
-                             f'Дальше срок назначается диагностированием: '
-                             f'T диагн. = {years_to_text(result.next_diagnosis)}.',
-                        fg=SUB)
-            elif capped:
-                # Лестницу оборвал не расчёт, а её собственный предел: замен
-                # потребовалось больше, чем помещается в список.
-                hint.config(
-                    text=f'Показаны первые {len(steps)} замен — дальше список '
-                         f'не считаем. Изношенных запчастей больше, и каждая '
-                         f'следующая добавляет всё меньше.', fg=SUB)
-            else:
-                hint.config(
-                    text=f'Больше продлить нельзя: слабыми оказались все '
-                         f'элементы, последняя замена выводит срок на '
-                         f'{years_to_text(reach)}. Дальше срок упирается не в '
-                         f'износ элементов, а в назначенные сроки службы — '
-                         f'замены запчастей его не поднимают.', fg=SUB)
-        fit_table(tree, len(needed))
-
     # ----------------------------------------------- Элементы и коэффициенты
 
     def _build_elements_card(self, parent, number):
@@ -1327,14 +826,13 @@ justify=tk.LEFT, wraplength=1400)
         recommend = self.algo_recommends[number]
 
         tree.delete(*tree.get_children())
-        badge = self.algo_tabs[number]['badge']
 
         if result is None:
             value_label.config(text='—', fg=BAD)
             meta_label.config(text='методика не рассчитана')
             note_label.config(text='')
             recommend.config(text='')
-            badge.config(text='—', fg=SUB)
+            self._update_algo_badge(number)
             fit_table(tree, 0)
             self._render_soon_card(number)
             return
@@ -1344,7 +842,7 @@ justify=tk.LEFT, wraplength=1400)
             meta_label.config(text=result.error)
             note_label.config(text='')
             recommend.config(text='')
-            badge.config(text='ошибка', fg=BAD)
+            self._update_algo_badge(number)
             fit_table(tree, 0)
             self._render_soon_card(number)
             return
@@ -1355,8 +853,7 @@ justify=tk.LEFT, wraplength=1400)
                                f'T диагн. = {years_to_text(result.next_diagnosis)}\n'
                                f'элементов в расчёте: {len(result.used_elements)} '
                                f'из {len(result.elements)}')
-        badge.config(text=years_to_text(result.result),
-                     fg=self._color(result.result))
+        self._update_algo_badge(number)
 
         skipped = [e for e in result.elements if not e.used]
         note = ''
@@ -1388,7 +885,6 @@ justify=tk.LEFT, wraplength=1400)
         recommend.config(text=result.recommendation or '')
 
         self._render_soon_card(number)
-        self._render_extension(number)
 
     # ------------------------------------------------------- Срок замены
 
@@ -1433,24 +929,21 @@ justify=tk.LEFT, wraplength=1400)
 
         box = card(wrap)
         box.pack(fill=tk.X, pady=(12, 0))
-        self.tree_horizon = table(
+        self.tree_horizon = _tree_hier(
             box,
-            columns=('Элемент', 'Тип', 'Запчасть', 'Норма запчасти', 'Возраст запчасти',
-                     'Осталось запчасти', 'Осталось элемента'),
-            widths={'Элемент': 290, 'Тип': 110, 'Запчасть': 300, 'Норма запчасти': 105,
-                    'Возраст запчасти': 115, 'Осталось запчасти': 125,
-                    'Осталось элемента': 140},
+            columns=('Тип', 'Норма', 'Возраст', 'Осталось', 'Истекает'),
+            widths={'Тип': 150, 'Норма': 90, 'Возраст': 100, 'Осталось': 130,
+                    'Истекает': 115},
             height=12,
         )
-        for tag, color in (('warn', TINT_WARN), ('bad', TINT_BAD)):
+        for tag, color in (('warn', TINT_WARN), ('bad', TINT_BAD),
+                           ('part', TINT_PART)):
             self.tree_horizon.tag_configure(tag, background=color)
 
     def _on_horizon_algorithm(self, _event=None):
         index = self._combo_horizon_algo.current()
         if index < 0:
             return
-        self._algo_var.set(index)
-        self._combo_algo.current(index)
         self.render_horizon()
 
     def _on_horizon_changed(self, _value=None):
@@ -1479,273 +972,81 @@ justify=tk.LEFT, wraplength=1400)
             fit_table(tree, 0)
             return
 
-        due, later = [], []
+        # Группы «оборудование → запчасти, которые надо заменить к горизонту».
+        # Раньше строка была одна на элемент и показывала только запчасть,
+        # держащую ресурс; из-за этого при сдвиге ползунка было не видно, что
+        # у узла истекает несколько запчастей и какие именно.
+        groups, shown_parts, nearest = [], 0, None
         for element in result.used_elements:
-            part = driving_part(element)
-            part_z = _part_residual(part)
-            row = (
-                element.name[:70],
-                critical_title(element.critical_key) if element.critical_key else '—',
-                (part.get('name') if part else '—'),
-                years_to_text(part.get('norm')) if part else '—',
-                years_to_text(part.get('age')) if part else '—',
-                years_to_text(part_z) if part_z is not None else '—',
-                years_to_text(element.z_element),
-            )
-            (due if element.z_element <= horizon else later).append(
-                (element, part, part_z, row))
+            due_parts = []
+            for part in _counted_parts(element):
+                left = _part_residual(part)
+                if left is None:
+                    continue
+                if nearest is None or left < nearest:
+                    nearest = left
+                if left <= horizon:
+                    due_parts.append(part)
+            if nearest is None or element.z_element < nearest:
+                nearest = element.z_element
+            if element.z_element <= horizon or due_parts:
+                groups.append((element, sorted(due_parts, key=_part_residual)))
 
-        due.sort(key=lambda item: (item[0].z_element, item[0].name))
-        later.sort(key=lambda item: (item[0].z_element, item[0].name))
-        # В таблице — только то, что истекает в пределах горизонта: элемент,
-        # чей срок дальше, к намеченной дате менять не нужно, и в списке замен
-        # он только мешает. Сколько таких осталось, сказано в подписи ниже.
-        for element, _part, _z, row in due:
-            tag = 'bad' if element.z_element <= 0 else 'warn'
-            tree.insert('', tk.END, tags=(tag,), values=row)
+        groups.sort(key=lambda item: (item[0].z_element, item[0].name))
+        rows = 0
+        for element, due_parts in groups:
+            tag = ('bad' if element.z_element <= 0
+                   else 'warn' if element.z_element <= horizon else '')
+            parent = tree.insert(
+                '', tk.END, open=True, tags=(tag,) if tag else (), text=(
+                    element.name[:80]), values=(
+                    critical_title(element.critical_key)
+                    if element.critical_key else '—',
+                    years_to_text(element.norm),
+                    years_to_text(element.age),
+                    years_to_text(element.z_element),
+                    _due_date(element.z_element),
+                ))
+            rows += 1
+            if not due_parts:
+                tree.insert(
+                    parent, tk.END, tags=('part',),
+                    text='    заменяемых запчастей к этому сроку не истекает',
+                    values=('—', '—', '—', '—', ''))
+                rows += 1
+                continue
+            for part in due_parts:
+                left = _part_residual(part)
+                ptag = 'bad' if left <= 0 else 'warn'
+                tree.insert(
+                    parent, tk.END, tags=(ptag,), text=(
+                        f'    {part.get("name", "запчасть")}'), values=(
+                        'запчасть',
+                        years_to_text(part.get('norm')),
+                        years_to_text(part.get('age')),
+                        years_to_text(left),
+                        _due_date(left),
+                    ))
+                rows += 1
+                shown_parts += 1
 
         total = len(result.used_elements)
-        if not due:
+        due_count = len(groups)
+        if not groups:
             self.horizon_slider.set_level('none')
-            text = (f'к {_horizon_text(horizon)} не истекает ни один элемент: '
-                    f'ближайший — '
-                    f'{years_to_text(later[0][0].z_element) if later else "—"}')
+            text = (f'к {_horizon_text(horizon)} не истекает ни оборудование, '
+                    f'ни запчасти: ближайший срок — '
+                    f'{years_to_text(nearest) if nearest is not None else "—"}')
             color = GOOD
-        elif len(due) >= total:
-            self.horizon_slider.set_level('all')
-            text = (f'к {_horizon_text(horizon)} просрочено всё: {len(due)} из '
-                    f'{total} элементов ({len({e.equipment_id for e, _, _, _ in due})}'
-                    f' ед. оборудования)')
-            color = BAD
         else:
-            self.horizon_slider.set_level('some')
-            text = (f'к {_horizon_text(horizon)} истекает: {len(due)} из {total} '
-                    f'элементов ({len({e.equipment_id for e, _, _, _ in due})}'
-                    f' ед. оборудования); остальные {len(later)} — позже')
-            color = WARN
+            self.horizon_slider.set_level('all' if due_count >= total else 'some')
+            text = (f'к {_horizon_text(horizon)}: {due_count} из {total} '
+                    f'ед. оборудования, {shown_parts} запчастей к замене')
+            color = BAD if due_count >= total else WARN
         self.horizon_count.config(text=text, fg=color)
         # Высота таблицы по числу строк: вкладка прокручивается целиком, и
         # длинный список должен быть доступен по прокрутке страницы.
-        fit_table(tree, len(due), minimum=4, cap=24)
-
-    # -------------------------------------------------------- Коэффициенты
-
-    def _build_coefficients_tab(self):
-        """Коэффициенты: редактируемые веса и как они превратились в K_..
-
-        Вкладка прокручивается целиком: полей стало больше (веса, ручные K,
-        кнопка и таблица по элементам), и на невысоком окне низ не помещался.
-        """
-        pane = Pane(self.tab_coefficients)
-        pane.pack(fill=tk.BOTH, expand=True)
-        wrap = pane.body
-
-        editor = card(wrap)
-        editor.pack(fill=tk.X, pady=(0, 12))
-        self._build_params_panel(editor)
-
-        box = card(wrap)
-        box.pack(fill=tk.X)
-        head = head_row(box, padx=18)
-        card_title(head, 'Как получились коэффициенты по каждому элементу').pack(
-            side=tk.LEFT)
-        self._coeff_note = note(
-            box, 'K сост, K эксл, K рем и k повр — поправки, на которые '
-                 'умножается базовый ресурс. Где данных нет, коэффициент равен 1 '
-                 'и ресурс не снижается.', padx=18, pady=(2, 6), fill=tk.X)
-
-        self.tree_coefficients = table(
-            box,
-            columns=('Элемент', 'Категория', 'Норма, лет', 'Возраст, лет', 'База Z',
-                     'Вариант базы', 'K сост', 'K эксл', 'K рем', 'k повр',
-                     'Ресурс Z', 'Расчёт (формула)'),
-            widths={'Элемент': 235, 'Категория': 140, 'Норма, лет': 82,
-                    'Возраст, лет': 90, 'База Z': 78, 'Вариант базы': 68,
-                    'K сост': 76, 'K эксл': 74, 'K рем': 70, 'k повр': 74,
-                    'Ресурс Z': 82, 'Расчёт (формула)': 300},
-            height=13,
-        )
-        self.tree_coefficients.tag_configure('weak', background=TINT_BAD)
-        self.tree_coefficients.tag_configure('skip', background=TINT_SKIP,
-                                             foreground=SUB)
-        self.tree_coefficients.tag_configure('zero', background=TINT_WARN)
-        self.tree_coefficients.tag_configure('manual', background=TINT_MANUAL)
-
-    # ------------------------------------------------------- Исходные данные
-
-    def _build_inputs_tab(self):
-        wrap = tk.Frame(self.tab_inputs, bg=BG)
-        wrap.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
-
-        journal_card = card(wrap)
-        journal_card.pack(fill=tk.X, pady=(0, 12))
-        self._build_journal_panel(journal_card)
-
-        box = card(wrap)
-        box.pack(fill=tk.BOTH, expand=True)
-        card_title(box, 'Что поступило в расчёт по каждому элементу').pack(
-            anchor=tk.W, padx=18, pady=(12, 4))
-        self.tree_inputs = table(
-            box,
-            columns=('Элемент', 'Категория', 'S_нач', 'Источник', 'Запчасти',
-                     'Z_база', 'Отказы', 'Повреж.', 'Ремонт', 'В расчёте'),
-            widths={'Элемент': 230, 'Категория': 165, 'S_нач': 85, 'Источник': 170,
-                    'Запчасти': 70, 'Z_база': 80, 'Отказы': 65, 'Повреж.': 75,
-                    'Ремонт': 140, 'В расчёте': 200},
-            height=9,
-        )
-        self.tree_inputs.tag_configure('skip', background=TINT_SKIP,
-                                       foreground=SUB)
-        self.tree_inputs.tag_configure('weak', background=TINT_BAD)
-
-    def _build_params_panel(self, parent):
-        """Редактор весов методики и ручных поправок K."""
-        head = head_row(parent, padx=18)
-        card_title(head, 'Коэффициенты методики').pack(side=tk.LEFT)
-        _btn(head, 'Вернуть методические', self._reset_params,
-             color='muted').pack(side=tk.RIGHT)
-
-        body = tk.Frame(parent, bg=CARD)
-        body.pack(fill=tk.X, padx=18, pady=(8, 16))
-
-        note(body, 'Веса управляют поправками K сост, K эксл, K рем и k повр: '
-                   'изменение пересчитывает все методики сразу. Все '
-                   'коэффициенты принимаются от 0 до 1.',
-             fill=tk.X, pady=(0, 10))
-
-        self._param_entries = {}
-        self._param_specs = {}
-
-        grid = self._param_grid(body)
-        for row, (attr, label, digits, purpose, lo, hi) in enumerate(WEIGHT_FIELDS):
-            self._add_param_cell(grid, row, attr, label, digits, purpose, lo, hi,
-                                 getattr(self.params, attr), manual=False)
-
-        note(body, 'Ручные поправки K (0…1). Пустое поле — коэффициент считается '
-                   'по формуле методики; заполненное — берётся введённое '
-                   'значение, и в расчёте оно помечается «задано вручную».',
-             fill=tk.X, pady=(12, 6))
-
-        manual_grid = self._param_grid(body)
-        for row, (attr, label, purpose) in enumerate(MANUAL_FIELDS):
-            self._add_param_cell(manual_grid, row, attr, label, 3, purpose,
-                                 0.0, 1.0, getattr(self.params, attr),
-                                 manual=True)
-
-        self._params_message = tk.Label(body, text='', bg=CARD, fg=BAD,
-                                        font=F_BODY, anchor=tk.W,
-                                        justify=tk.LEFT)
-        self._params_message.pack(fill=tk.X, pady=(10, 0))
-
-        actions = tk.Frame(body, bg=CARD)
-        actions.pack(fill=tk.X, pady=(8, 0))
-        _btn(actions, 'Пересчитать с этими коэффициентами',
-             self._apply_params, color='success').pack(side=tk.LEFT)
-
-    @staticmethod
-    def _param_grid(parent):
-        """Сетка полей в две колонки — общая для весов и ручных поправок."""
-        grid = tk.Frame(parent, bg=CARD)
-        grid.pack(fill=tk.X)
-        grid.columnconfigure(0, weight=1)
-        grid.columnconfigure(1, weight=1)
-        return grid
-
-    def _add_param_cell(self, grid, row, attr, label, digits, purpose, lo, hi,
-                        value, manual):
-        """Одно поле коэффициента: подпись, ввод, диапазон, назначение."""
-        column = row % 2
-        cell = tk.Frame(grid, bg=CARD)
-        cell.grid(row=row // 2, column=column, sticky='ew',
-                  padx=(0, 20) if column == 0 else (20, 0), pady=5)
-        top = tk.Frame(cell, bg=CARD)
-        top.pack(fill=tk.X)
-        tk.Label(top, text=label, bg=CARD, fg=TEXT, font=F_TABLE_B,
-                 width=16, anchor=tk.W).pack(side=tk.LEFT)
-        entry = ttk.Entry(top, width=8, font=('Consolas', 11),
-                          style='Calc.TEntry', justify=tk.RIGHT)
-        initial = _manual_text(value) if manual else (
-            num(value, digits) if value is not None else '')
-        entry.insert(tk.END, initial)
-        entry.pack(side=tk.LEFT, padx=(8, 0))
-        tk.Label(top, text=_range_text(lo, hi), bg=CARD, fg=SUB,
-                 font=F_BODY).pack(side=tk.LEFT, padx=(8, 0))
-        tk.Label(cell, text=purpose, bg=CARD, fg=SUB, font=F_BODY,
-                 anchor=tk.W).pack(fill=tk.X, pady=(2, 0))
-        self._param_entries[attr] = entry
-        self._param_specs[attr] = {'label': label, 'digits': digits, 'lo': lo,
-                                   'hi': hi, 'manual': manual}
-
-    def _build_journal_panel(self, parent):
-        head = head_row(parent, padx=18)
-        card_title(head, 'Журнал технической диагностики (A, B, C → K общ)').pack(
-            side=tk.LEFT)
-
-        body = tk.Frame(parent, bg=CARD)
-        body.pack(fill=tk.X, padx=18, pady=(10, 16))
-        self._journal_text = tk.Label(body, text='—', bg=CARD, fg=TEXT,
-                                      font=F_BODY, justify=tk.LEFT,
-                                      anchor=tk.W)
-        self._journal_text.pack(fill=tk.X)
-
-    def _read_params(self):
-        """Читает коэффициенты из полей. Возвращает (params, ошибки, поля).
-
-        В основу берётся текущий self.params, а не новый экземпляр: так
-        незаполненное поле ручной поправки возвращает формулу методики, не
-        сбрасывая остальные значения. Значение вне 0…1 не принимается —
-        возвращается текст ошибки и само поле, чтобы его подсветить.
-        """
-        base = copy.deepcopy(self.params)
-        errors, bad = [], []
-        for attr, spec in self._param_specs.items():
-            entry = self._param_entries[attr]
-            value, error = parse_coefficient(entry.get(), spec['label'],
-                                             spec['lo'], spec['hi'],
-                                             allow_empty=spec['manual'])
-            if error:
-                errors.append(error)
-                bad.append(entry)
-                continue
-            if value is None:
-                if spec['manual']:
-                    setattr(base, attr, None)
-                continue
-            setattr(base, attr, value)
-        return base, errors, bad
-
-    def _mark_bad_params(self, bad):
-        """Подсвечивает поля с ошибкой и снимает подсветку с остальных."""
-        for entry in self._param_entries.values():
-            entry.configure(style='CalcBad.TEntry' if entry in bad
-                            else 'Calc.TEntry')
-
-    def _apply_params(self):
-        params, errors, bad = self._read_params()
-        if errors:
-            # Пока в поле что-то неверное, расчёт не трогаем: иначе на экране
-            # осталось бы старое число без объяснения, почему оно не изменилось.
-            self._mark_bad_params(bad)
-            self._params_message.config(
-                text='Не принято — ' + '; '.join(errors) + '. Расчёт не изменён.')
-            return
-        self._mark_bad_params([])
-        self._params_message.config(text='')
-        self.params = params
-        self.calculate_and_display()
-
-    def _reset_params(self):
-        self.params = AlgorithmParams()
-        for attr, entry in self._param_entries.items():
-            spec = self._param_specs[attr]
-            value = getattr(self.params, attr)
-            text = (_manual_text(value) if spec['manual']
-                    else num(value, spec['digits']) if value is not None else '')
-            entry.delete(0, tk.END)
-            entry.insert(tk.END, text)
-        self._mark_bad_params([])
-        self._params_message.config(text='')
-        self.calculate_and_display()
+        fit_table(tree, rows, minimum=4, cap=24)
 
     # ------------------------------------------------------------- Расчёт
 
@@ -1753,7 +1054,7 @@ justify=tk.LEFT, wraplength=1400)
         """Собирает данные из БД, считает все алгоритмы и обновляет вкладки."""
         try:
             coefficients = self._coefficients()
-            payload, self.warnings, self.journal = self._collect_input(coefficients)
+            payload, self.warnings = self._collect_input(coefficients)
             self.results = calculate_all_algorithms(
                 payload,
                 params=self.params,
@@ -1761,21 +1062,18 @@ justify=tk.LEFT, wraplength=1400)
             )
             self._payload = payload
             self._coefficients_now = coefficients
-            self._ladders, self._ladder_limit = {}, {}
         except Exception as exc:  # noqa: BLE001 — окно не должно падать
             messagebox.showerror('Ошибка расчёта', f'Не удалось выполнить расчёт:\n{exc}')
             return
 
-        if self._on_params is not None:
-            self._on_params(copy.deepcopy(self.params))
-
         self._audit_results()
         for number in range(5):
-            self._render_algorithm_pane(number)
+            # Лента показывает итог всех методик, а заполняются только уже
+            # открытые панели: остальные соберутся и заполнятся при переходе.
+            self._update_algo_badge(number)
+            if number in self._built_panes:
+                self._render_algorithm_pane(number)
         self.render_horizon()
-        self.render_coefficients()
-        self._render_inputs()
-        self._render_journal_card(coefficients)
         self._update_header()
 
     def _row_to_dict(self, row):
@@ -1792,12 +1090,14 @@ justify=tk.LEFT, wraplength=1400)
         """Готовит вход для расчёта и список замечаний по данным."""
         journal = self._load_journal()
         checks = self._load_checks()
+        parts_by_equipment = self._load_parts_by_equipment()
         grp_renewed = _last_replacement_on(journal)
         payload, warnings = [], []
 
         for row in self.equipment_data:
             equip = self._row_to_dict(row)
-            equip['details'] = self._load_details(equip, warnings)
+            equip['details'] = self._load_details(equip, warnings,
+                                                  parts_by_equipment)
             equip['state_params'] = self._load_state_params(equip, checks)
             record = self._match_journal(equip, journal)
             if record:
@@ -1857,7 +1157,7 @@ justify=tk.LEFT, wraplength=1400)
                 f'У {dated} заменяемых запчастей не указана дата установки — принята '
                 f'дата последней замены по ГРП ({grp_renewed}). Укажите дату в '
                 f'вкладке «Запчасти», если запчасть менялась отдельно.')
-        return payload, warnings, journal
+        return payload, warnings
 
     def _load_checks(self):
         """Проверки технического диагностирования ГРП для K_сост."""
@@ -1904,13 +1204,31 @@ justify=tk.LEFT, wraplength=1400)
                 })
         return params
 
-    def _load_details(self, equip, warnings):
+    def _load_parts_by_equipment(self):
+        """Запчасти всего оборудования ГРП одним запросом.
+
+        Раньше на каждый элемент открывалось своё соединение с базой, и на ГРП
+        из двух десятков единиц расчёт тратил на это около секунды. None —
+        запрос недоступен или не удался; тогда запчасти читаются по одной.
+        """
+        loader = getattr(self.db, 'get_equipment_parts_full_by_grp', None)
+        if loader is None:
+            return None
+        try:
+            return loader(self.grp_id)
+        except Exception:  # noqa: BLE001 — запчасти не критичны для расчёта
+            return None
+
+    def _load_details(self, equip, warnings, parts_by_equipment=None):
         """Активные запчасти элемента для варианта Б2 базового ресурса."""
         eq_id = equip.get('equipment_id')
         if eq_id is None:
             return []
         try:
-            rows = self.db.get_equipment_parts_full(eq_id) or []
+            if parts_by_equipment is not None:
+                rows = parts_by_equipment.get(eq_id) or []
+            else:
+                rows = self.db.get_equipment_parts_full(eq_id) or []
         except Exception as exc:  # noqa: BLE001
             warnings.append(f'Не удалось загрузить запчасти «{equip["name"]}»: {exc}')
             return []
@@ -2020,23 +1338,6 @@ justify=tk.LEFT, wraplength=1400)
                 f'Не вошли в расчёт как некритические: {len(skipped)} элементов '
                 f'(учитываются только в {algo_label(0)} и {algo_label(1)}).')
 
-    def _render_journal_card(self, coefficients):
-        if not coefficients:
-            self._journal_text.config(text=f'Записей нет — Kобщ = 1,000 ({algo_label(1)} '
-                                           'не снижает оценку)')
-            return
-        a, b, c = coefficients.get('a'), coefficients.get('b'), coefficients.get('c')
-        computed = 1 - sum(float(v) for v in (a, b, c) if v is not None) \
-            if any(v is not None for v in (a, b, c)) else None
-        text = (f"дата: {coefficients.get('date')}\n"
-                f"A = {num(a, 4)}    B = {num(b, 4)}    C = {num(c, 4)}"
-                f"    →    Kобщ = 1 − (A + B + C) = {num(computed, 4)}")
-        if coefficients.get('k_db') is not None and computed is not None:
-            if abs(float(coefficients['k_db']) - computed) > 0.0001:
-                text += f"\nв базе хранится K = {num(coefficients['k_db'], 4)} — " \
-                        f'расхождение с формулой, в расчёте используется формула'
-        self._journal_text.config(text=text)
-
     # ---------------------------------------------------------- Рендеринг
 
     def _result(self, number):
@@ -2064,13 +1365,6 @@ justify=tk.LEFT, wraplength=1400)
             return '#b8860b'
         return GOOD
 
-    def _tag(self, value):
-        if value <= 0:
-            return 'bad'
-        if value < 3:
-            return 'warn'
-        return 'good'
-
     def _update_header(self):
         result = self._result(PRIMARY_ALGORITHM)
         used = len(result.used_elements) if result else 0
@@ -2078,115 +1372,3 @@ justify=tk.LEFT, wraplength=1400)
             text=f'{self.grp_name}  ·  элементов в расчёте: {used}'
                  f'  ·  методика: {algo_label(PRIMARY_ALGORITHM)}')
 
-    def _manual_summary(self):
-        """Подпись под таблицей коэффициентов: посчитаны они или заданы."""
-        values = self.params.manual_values()
-        if not values:
-            return ('K сост, K эксл, K рем и k повр — поправки, на которые '
-                    'умножается базовый ресурс. Где данных нет, коэффициент равен 1 '
-                    'и ресурс не снижается.')
-        listed = ', '.join(f'{name} = {num(value, 3)}'
-                           for name, _label, value in values)
-        return (f'Задано вручную — {listed}: формулы методики для этих поправок '
-                f'не применяются. Остальные K считаются по методике, и где данных '
-                f'нет, коэффициент равен 1.')
-
-    def render_coefficients(self):
-        """Таблица коэффициентов по элементам выбранного алгоритма."""
-        tree = self.tree_coefficients
-        tree.delete(*tree.get_children())
-        self._coeff_note.config(text=self._manual_summary())
-        result = self._result(self._algo_var.get())
-        if result is None:
-            self.algo_hint.config(text='')
-            fit_table(tree, 0)
-            return
-        if result.error:
-            tree.insert('', tk.END, values=(result.error,) + ('',) * 11)
-            self.algo_hint.config(text=result.error)
-            fit_table(tree, 0)
-            return
-
-        weak = result.weak_element
-        for element in result.elements:
-            if not element.used:
-                tree.insert('', tk.END, tags=('skip',), values=(
-                    element.name, element.skip_reason, '—', '—', '—', '—',
-                    '—', '—', '—', '—', '—', 'не входит в расчёт'))
-                continue
-            tag = 'weak' if element.name == weak else ('zero' if element.z_element <= 0 else '')
-            # Голубым помечаем строки с ручными K — но только там, где нет
-            # цветовой метки по ресурсу: она важнее и не должна перекрываться.
-            tags = (tag,) if tag else (('manual',) if element.k_manual else ())
-            tree.insert('', tk.END, tags=tags, values=(
-                element.name,
-                critical_title(element.critical_key) if element.critical_key else '—',
-                years_to_text(element.norm),
-                years_to_text(element.age),
-                signed_years(element.z_base),
-                element.z_base_variant or '—',
-                num(element.k_state, 3),
-                num(element.k_cond, 3),
-                num(element.k_repair, 3),
-                num(element.k_fail, 3),
-                signed_years(element.z_element),
-                element.z_element_formula,
-            ))
-
-        # Подсказка у выбора методики: она же была в трассировке, которую убрали.
-        self.algo_hint.config(
-            text=f'в расчёте {len(result.used_elements)} элементов'
-                 + (f', слабое звено — {result.weak_element}'
-                    if result.weak_element else ''))
-        fit_table(tree, len(result.elements), minimum=4, cap=24)
-
-    def _render_inputs(self):
-        """Что именно поступило в расчёт и чего не хватило."""
-        tree = self.tree_inputs
-        tree.delete(*tree.get_children())
-        result = self._result(PRIMARY_ALGORITHM)
-        if result is None:
-            return
-
-        by_id = {element.equipment_id: element for element in result.elements}
-        journal = self.journal
-
-        for row in self.equipment_data:
-            equip = self._row_to_dict(row)
-            element = by_id.get(equip['equipment_id'])
-            name = equip['name']
-            record = None
-            for key, value in journal.items():
-                if key and (key == name.lower() or key in name.lower()
-                            or name.lower() in key):
-                    record = value
-                    break
-
-            repair = '—'
-            if record:
-                if record['poor']:
-                    repair = f'некачественный ({record["poor"]})'
-                elif record['total']:
-                    repair = f'замена ({record["total"]})'
-
-            in_calc = 'да'
-            if element is None:
-                in_calc = 'нет: нет нормы и запчастей'
-            elif not element.used:
-                in_calc = f'нет: {element.skip_reason}'
-
-            tag = 'weak' if element and element.name == result.weak_element else (
-                'skip' if element is None or not element.used else '')
-
-            tree.insert('', tk.END, tags=(tag,) if tag else (), values=(
-                name,
-                critical_title(element.critical_key) if element and element.critical_key else '—',
-                years_to_text(element.norm) if element else '—',
-                (element.norm_source if element and element.norm_source else '—'),
-                (len(element.details) if element else 0),
-                signed_years(element.z_base) if element and element.z_base is not None else '—',
-                (record['fail'] if record else 0),
-                (record['damage'] if record else 0),
-                repair,
-                in_calc,
-            ))

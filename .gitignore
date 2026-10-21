@@ -5,9 +5,11 @@ __pycache__/
 .venv/
 venv/
 
-# Сборка (PyInstaller)
+# Сборка (PyInstaller / дистрибутив)
 build/
 dist/
+release/
+vendor/
 *.spec.bak
 
 # Тесты / локальные черновики
@@ -33,3 +35,7 @@ data/
 Thumbs.db
 .idea/
 .vscode/
+
+# Личные исходники (сканы, фото, паспорта) — рабочий материал, не в репозиторий
+Новая папка/
+photo_*.jpg

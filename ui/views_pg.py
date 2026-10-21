@@ -12,17 +12,18 @@ from core import equipment_card
 from core import failure_log
 from core import grp_passport
 from core import repair_journal
-from core.lifetimes import parse_date
+from core.lifetimes import date_key, parse_date
 from core.models import Equipment
 from core.timefmt import DurationError, parse_years_strict, years_to_text
 from db.database_pg import DatabasePG
 from integration import excel_sync, word_report_pg
 from integration.pdf_parts_import import scan_pdf, import_to_db, create_catalog_equipment
-from logic.algorithms import AlgorithmParams, algo_label
+from logic.algorithms import algo_label
 from logic.documentary_analyzer import DocumentaryAnalyzer
-from logic.technical_analyzer_pg import TechnicalAnalyzer
 
 from .algorithms_view import AlgorithmsWindow
+from .date_picker import DateEntry
+from .diagnostics_chart import DiagnosticsChartWindow
 from .widgets_calc import Pane
 from .window_utils import fit_window, resize_root
 
@@ -38,6 +39,12 @@ WORK_TYPES = [
     "Замена после аварийной заявки",
 ]
 EQUIPMENT_TYPES = ["Регулятор", "ПСК", "ПЗК", "Фильтр"]
+
+# Подписи «без ограничения» в фильтрах таблиц: выбираются наравне со
+# значениями из записей и означают «показывать всё».
+ALL_REASONS = "Все причины"
+ALL_EQUIPMENT = "Всё оборудование"
+ALL_PARAMETERS = "Все параметры"
 
 # Палитра кнопок: цвет в норме → цвет при наведении.
 # Интерфейс выполнен в единой серой гамме (голубовато-серый).
@@ -68,7 +75,6 @@ MENU_STRUCTURE = [
         ("⚠ Информация по отказам", "view_failures", "grp"),
         ("📏 Отчёт по ГРП (Word)", "view_report", "grp"),
         ("🧮 Расчёт алгоритмов", "open_algorithms", "grp"),
-        ("🔧 Технические коэффициенты", "view_tech", "grp"),
         ("📋 Техническое диагностирование", "view_diagnostics", "grp"),
     ]),
     # Импорт PDF-альбома и обновление файла Excel — не пункты меню: это
@@ -83,26 +89,23 @@ MENU_STRUCTURE = [
 
 # ------------------------------------------------------------------ форма ГРП
 
-def _grp_passport_form(frame, start_row: int, values: dict = None,
-                       columns: int = 2):
+def _grp_passport_form(frame, values: dict = None):
     """Поля паспорта ГРП в сетке формы → {ключ: виджет}.
 
-    Двенадцать полей в один столбец не помещаются на экран ноутбука, а форма
-    должна читаться целиком, без прокрутки, — поэтому в две колонки.
-    Подписи, порядок и виды полей берутся из core.grp_passport: оттуда же их
-    берёт таблица «Сведения о ГРП» в отчёте, поэтому форма и отчёт не
-    разъедутся.
+    Двенадцать полей в один столбец занимают много места, поэтому в широком
+    окне они идут в две колонки. Когда слева открывается меню, ширина
+    уменьшается — форма сама перестраивается в одну колонку, и правые поля
+    не уезжают за край. Подписи, порядок и виды полей берутся из
+    core.grp_passport: оттуда же их берёт таблица «Сведения о ГРП» в отчёте,
+    поэтому форма и отчёт не разъедутся.
     """
     values = values or {}
     fields = list(grp_passport.FORM_FIELDS)
-    per_column = -(-len(fields) // columns)      # округление вверх
     widgets = {}
-    for index, (key, label, kind) in enumerate(fields):
-        column, row = divmod(index, per_column)
-        left = column * 2
-        tk.Label(frame, text=label + ':', font=("Arial", 10),
-                 wraplength=200, justify=tk.LEFT).grid(
-            row=start_row + row, column=left, sticky=tk.W, pady=4)
+    rows = []
+    for key, label, kind in fields:
+        caption = tk.Label(frame, text=label + ':', font=("Arial", 10),
+                           wraplength=210, justify=tk.LEFT, anchor=tk.W)
         current = values.get(key, '')
         if kind == 'choice':
             widget = ttk.Combobox(frame, width=24, state='readonly',
@@ -111,20 +114,42 @@ def _grp_passport_form(frame, start_row: int, values: dict = None,
         else:
             widget = tk.Entry(frame, width=26)
             widget.insert(0, current)
-        widget.grid(row=start_row + row, column=left + 1, sticky=tk.W,
-                    pady=4, padx=(0, 18))
         widgets[key] = widget
+        rows.append((caption, widget))
+
+    layout = {'columns': None}
+
+    def rebuild(columns: int):
+        if layout['columns'] == columns:
+            return
+        layout['columns'] = columns
+        for caption, widget in rows:
+            caption.grid_forget()
+            widget.grid_forget()
+        per_column = -(-len(rows) // columns)
+        for index, (caption, widget) in enumerate(rows):
+            column, row = divmod(index, per_column)
+            left = column * 2
+            caption.grid(row=row, column=left, sticky=tk.W, pady=4,
+                         padx=(0, 6))
+            widget.grid(row=row, column=left + 1, sticky='ew', pady=4,
+                        padx=(0, 18))
+        for column in range(4):
+            frame.grid_columnconfigure(
+                column, weight=1 if column % 2 and column < columns * 2 else 0)
+
+    def on_resize(event):
+        # Порог выбран по ширине двух пар «подпись + поле» с отступами.
+        rebuild(2 if event.width >= 900 else 1)
+
+    frame.bind('<Configure>', on_resize, add='+')
+    rebuild(1)
     return widgets
 
 
 def _grp_passport_values(widgets) -> dict:
     """Сведения паспорта из формы: {ключ: строка} — как их принимает база."""
     return {key: widget.get().strip() for key, widget in widgets.items()}
-
-
-def _grp_passport_rows(columns: int = 2) -> int:
-    """Сколько строк сетки занимает форма паспорта — считают блоки под ней."""
-    return -(-len(grp_passport.FORM_FIELDS) // columns)
 
 
 class AutocompleteCombobox(ttk.Combobox):
@@ -188,6 +213,8 @@ def _equipment_row_dialog(app, item=None):
             row=row, column=0, sticky=tk.W, pady=3, padx=(0, 10))
         if key == 'name':
             widget = AutocompleteCombobox(frame, values=names, width=46)
+        elif key == 'install_date':
+            widget = DateEntry(frame, width=46)
         else:
             widget = tk.Entry(frame, width=48)
         widget.grid(row=row, column=1, sticky=tk.W, pady=3)
@@ -356,7 +383,6 @@ class GRPAppPG:
         self.root = root
         self.db = DatabasePG(DB_CONFIG)
         self.doc_analyzer = DocumentaryAnalyzer(self.db)
-        self.tech_analyzer = TechnicalAnalyzer()
         self.current_grp_id: Optional[int] = None
         self.current_grp_name: str = ""
         # Экраны основной области. Часть собирается один раз при запуске
@@ -365,10 +391,6 @@ class GRPAppPG:
         self.tabs = {}
         self._embedded = {}
         self._current_view: Optional[str] = None
-        # Параметры расчёта, заданные пользователем в окне алгоритмов.
-        # Отчёт Word должен считаться с ними же, иначе числа в отчёте
-        # разойдутся с тем, что пользователь видел на экране.
-        self.calc_params: Optional[AlgorithmParams] = None
         self.setup_ui()
         self.update_catalog_combo()
         self.sync_excel(silent=True)
@@ -490,7 +512,6 @@ class GRPAppPG:
         views = [
             ("grp", "🏗️  Рабочее ГРП", self.setup_grp_tab),
             ("catalog", "📦  Каталог оборудования", self.setup_catalog_tab),
-            ("tech", "🔧  Технические коэффициенты", self.setup_tech_tab),
             ("repairs", "🛠️  Замены (ремонт)", self.setup_replacements_tab),
             ("failures", "⚠️  Информация по отказам", self.setup_failures_tab),
             ("diagnostics", "📋  Техническое диагностирование",
@@ -950,7 +971,7 @@ class GRPAppPG:
         part_combo.grid(row=0, column=1, pady=5)
 
         tk.Label(frame, text="Дата установки:", font=("Arial", 10)).grid(row=1, column=0, sticky=tk.W, pady=5)
-        p_install = tk.Entry(frame, width=25)
+        p_install = DateEntry(frame, width=25)
         p_install.grid(row=1, column=1, sticky=tk.W, pady=5)
         tk.Label(frame, text="пусто = как у оборудования", font=("Arial", 8), fg="#6c757d").grid(row=2, column=1, sticky=tk.W)
 
@@ -1014,7 +1035,7 @@ class GRPAppPG:
         frame = tk.Frame(edit_window)
         frame.pack(pady=8)
 
-        install_entry = tk.Entry(frame, width=25)
+        install_entry = DateEntry(frame, width=25)
         install_entry.insert(0, default_install or "")
 
         tk.Label(frame, text="Дата установки:", font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W, pady=5)
@@ -1265,13 +1286,6 @@ class GRPAppPG:
             return
         self.show_view("repairs")
         self.load_replacements()
-
-    def view_tech(self):
-        """Перейти к техническим коэффициентам выбранного ГРП."""
-        if self._current_grp() is None:
-            return
-        self.show_view("tech")
-        self.load_tech_history()
 
     def view_failures(self):
         """Перейти к информации по отказам выбранного ГРП."""
@@ -1701,6 +1715,41 @@ class GRPAppPG:
         self._btn(select_frame, "🗑 Удалить", self.delete_replacement, color='danger', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
         self._btn(select_frame, "📥 Обновить Excel", self.sync_excel, color='indigo', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
 
+        # Фильтр работает по уже загруженным записям: при смене причины или
+        # даты база не опрашивается, таблица перестраивается сразу.
+        filter_frame = tk.Frame(self.repairs_tab)
+        filter_frame.pack(fill=tk.X, padx=10, pady=(4, 0))
+
+        tk.Label(filter_frame, text="Причина:", font=("Arial", 10)).pack(side=tk.LEFT)
+        self.repairs_reason_var = tk.StringVar(value=ALL_REASONS)
+        self.repairs_reason_combo = ttk.Combobox(
+            filter_frame, textvariable=self.repairs_reason_var, state='readonly',
+            width=32, values=[ALL_REASONS])
+        self.repairs_reason_combo.pack(side=tk.LEFT, padx=(5, 14))
+        self.repairs_reason_combo.bind('<<ComboboxSelected>>',
+                                       lambda _e: self._refresh_repairs_view())
+
+        tk.Label(filter_frame, text="Дата с:", font=("Arial", 10)).pack(side=tk.LEFT)
+        self.repairs_date_from = DateEntry(filter_frame, width=12)
+        self.repairs_date_from.pack(side=tk.LEFT, padx=(5, 8))
+        tk.Label(filter_frame, text="по:", font=("Arial", 10)).pack(side=tk.LEFT)
+        self.repairs_date_to = DateEntry(filter_frame, width=12)
+        self.repairs_date_to.pack(side=tk.LEFT, padx=(5, 4))
+        tk.Label(filter_frame, text="(ДД.ММ.ГГГГ)", fg="#6c757d",
+                 font=("Arial", 8)).pack(side=tk.LEFT, padx=(0, 12))
+        for entry in (self.repairs_date_from, self.repairs_date_to):
+            entry.bind('<KeyRelease>', lambda _e: self._refresh_repairs_view())
+
+        self._btn(filter_frame, "✖ Сбросить фильтр", self._reset_repairs_filter,
+                  color='neutral', font_size=9, padx=8).pack(side=tk.LEFT)
+
+        # Записи текущего ГРП кэшируются: фильтрация — это перерисовка
+        # таблицы, а не новый запрос к базе.
+        self._repairs_rows = []
+        self._repairs_columns = repair_journal.DETAILED_COLUMNS
+        self._repairs_detailed = True
+        self._repairs_effectful = 0
+
         table_frame = tk.LabelFrame(self.repairs_tab, text="Журнал замен запасных частей", padx=10, pady=10)
         table_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
@@ -1730,35 +1779,87 @@ class GRPAppPG:
         grp_name = grp[1]
         self.repairs_grp_label.config(text=grp_name)
 
-        for row in self.repairs_tree.get_children():
-            self.repairs_tree.delete(row)
-
         detailed = getattr(self.db, 'get_replacements_detailed', None)
         rows = detailed(grp_id) if detailed else self.db.get_replacements_by_grp(grp_id)
-        effectful = 0
-        for number, row in enumerate(rows, start=1):
-            if detailed:
-                cells = repair_journal.table_cells(row)
-                if repair_journal.value(row, 'effect'):
-                    effectful += 1
+        self._repairs_rows = list(rows or [])
+        self._repairs_detailed = bool(detailed)
+        self._repairs_columns = (repair_journal.DETAILED_COLUMNS if detailed
+                                 else repair_journal.BY_GRP_COLUMNS)
+        self._repairs_effectful = sum(
+            1 for row in self._repairs_rows
+            if repair_journal.value(row, 'effect', self._repairs_columns))
+        self._refresh_repairs_reasons()
+        self._refresh_repairs_view()
+        return grp_id
+
+    def _refresh_repairs_reasons(self):
+        """Список причин в фильтре — из записей текущего ГРП."""
+        reasons = sorted(
+            {repair_journal.value(row, 'reason', self._repairs_columns)
+             for row in self._repairs_rows} - {''})
+        values = [ALL_REASONS] + reasons
+        self.repairs_reason_combo.config(values=values)
+        if self.repairs_reason_var.get() not in values:
+            self.repairs_reason_var.set(ALL_REASONS)
+
+    def _filter_date(self, entry):
+        """Граница диапазона дат из поля фильтра: (год, месяц, день) или None.
+
+        Пустое поле — граница не задана. Нераспознанная дата не применяется,
+        а поле подсвечивается: молча отфильтровать не тем числом хуже, чем
+        показать, что ввод не понят.
+        """
+        text = entry.get().strip()
+        if not text:
+            entry.config(bg='white')
+            return None
+        key = date_key(text)
+        entry.config(bg='white' if key else '#fbeaea')
+        return key
+
+    def _refresh_repairs_view(self):
+        """Показать записи журнала под текущий фильтр причины и дат."""
+        tree = self.repairs_tree
+        tree.delete(*tree.get_children())
+
+        reason = self.repairs_reason_var.get()
+        matched = repair_journal.filter_rows(
+            self._repairs_rows,
+            '' if reason == ALL_REASONS else reason,
+            self._filter_date(self.repairs_date_from),
+            self._filter_date(self.repairs_date_to),
+            self._repairs_columns)
+
+        for number, row in enumerate(matched, start=1):
+            if self._repairs_detailed:
+                cells = repair_journal.table_cells(row, self._repairs_columns)
             else:
                 # Запасная выборка без привязки к оборудованию: те же графы,
                 # но собранные по своему списку колонок.
                 cells = repair_journal.table_cells(
-                    dict(zip(repair_journal.BY_GRP_COLUMNS, row)))
+                    dict(zip(repair_journal.BY_GRP_COLUMNS, row)),
+                    repair_journal.BY_GRP_COLUMNS)
             # Идентификатор записи — в iid строки: в графах его нет, первой
             # графой идёт номер записи.
-            self.repairs_tree.insert('', tk.END, iid=str(row[0]),
-                                     values=[number] + cells)
+            tree.insert('', tk.END, iid=str(row[0]), values=[number] + cells)
 
-        if detailed:
-            extra = (f", со сбросом срока: {effectful}" if effectful else "")
-            self.statusbar.config(
-                text=f"Замены ГРП «{grp_name}» (#{grp_id}): {len(rows)} записей{extra}")
-        else:
-            self.statusbar.config(
-                text=f"Замены ГРП «{grp_name}» (#{grp_id}): {len(rows)} записей")
-        return grp_id
+        grp = self._current_grp()
+        grp_name = grp[1] if grp else ''
+        grp_id = grp[0] if grp else ''
+        total = len(self._repairs_rows)
+        shown = (f"{total} записей" if len(matched) == total
+                 else f"{len(matched)} из {total} записей")
+        extra = (f", со сбросом срока: {self._repairs_effectful}"
+                 if self._repairs_effectful else "")
+        self.statusbar.config(
+            text=f"Замены ГРП «{grp_name}» (#{grp_id}): {shown}{extra}")
+
+    def _reset_repairs_filter(self):
+        """Снять фильтр причины и дат — показать весь журнал."""
+        self.repairs_reason_var.set(ALL_REASONS)
+        self.repairs_date_from.delete(0, tk.END)
+        self.repairs_date_to.delete(0, tk.END)
+        self._refresh_repairs_view()
 
     def _replacement_dialog(self, grp_id: int, grp_name: str, repl: Optional[tuple] = None):
         """Окно добавления/редактирования замены. repl — кортеж из БД или None."""
@@ -1783,7 +1884,7 @@ class GRPAppPG:
                 tk.Label(body, text=hint, font=("Arial", 8),
                          fg="#6c757d").grid(row=row, column=col + 2, sticky=tk.W, padx=6)
 
-        date_entry = tk.Entry(body, width=34)
+        date_entry = DateEntry(body, width=32)
         part_entry = tk.Entry(body, width=34)
         type_combo = ttk.Combobox(body, width=32, values=EQUIPMENT_TYPES)
         model_entry = tk.Entry(body, width=34)
@@ -2246,7 +2347,7 @@ class GRPAppPG:
             tk.Label(form, text=label, font=("Arial", 9)).grid(row=row, column=col, sticky=tk.E, padx=(4, 2), pady=3)
             widget.grid(row=row, column=col + 1, sticky=tk.W, padx=(0, 8), pady=3)
 
-        date_entry = tk.Entry(form, width=12)
+        date_entry = DateEntry(form, width=12)
         date_entry.insert(0, datetime.now().strftime('%d.%m.%Y'))
         work_combo = ttk.Combobox(form, width=22, values=WORK_TYPES)
         reason_entry = tk.Entry(form, width=32)
@@ -2884,43 +2985,6 @@ class GRPAppPG:
         self.show_view('excel')
         self.statusbar.config(text="Обновление файла Excel")
 
-    def setup_tech_tab(self):
-        select_frame = tk.Frame(self.tech_tab)
-        select_frame.pack(pady=10)
-
-        tk.Label(select_frame, text="Текущий ГРП:", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=5)
-        self.tech_grp_label = tk.Label(select_frame, text="—", font=("Arial", 10, "bold"), fg="#546E7A")
-        self.tech_grp_label.pack(side=tk.LEFT, padx=8)
-
-        self._btn(select_frame, "📊 Загрузить историю", self.load_tech_history, color='primary', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
-        self._btn(select_frame, "🔧 Новая диагностика", self.add_tech_diagnostic, color='success', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
-
-        table_frame = tk.LabelFrame(self.tech_tab, text="История технических диагностирований", padx=10, pady=10)
-        table_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-        columns = ("№", "Дата", "A", "B", "C", "K", "n", "u", "m", "r")
-        col_widths = {"№": 40, "Дата": 120, "A": 60, "B": 60, "C": 60, "K": 80, "n": 40, "u": 40, "m": 40, "r": 40}
-        self.tech_tree = self._scroll_table(table_frame, columns, col_widths, height=8)
-
-        # Информационная панель
-        info_frame = tk.LabelFrame(self.tech_tab, text="Формула расчета K = 1 - (A + B + C)", padx=10, pady=5)
-        info_frame.pack(fill=tk.X, padx=10, pady=10)
-
-        formula_text = """
-        📌 A - Коэффициент узла редуцирования и фильтров (0 или 0.1)
-        📌 B - Коэффициент прочего оборудования = min(0.1; n/u)
-        📌 C - Коэффициент разъемных соединений = min(0.1; m/r)
-
-        n - количество оборудования с неисправностями | u - общее количество оборудования
-        m - количество соединений с утечками | r - общее количество соединений
-
-        В диагностировании A выбирается из списка, n — отметкой неисправного
-        оборудования из списка ГРП, u считается автоматически,
-        m и r выбираются стрелками.
-        """
-
-        tk.Label(info_frame, text=formula_text, justify=tk.LEFT, font=("Arial", 9), fg="#495057").pack(fill=tk.X)
-
     def _save_equipment(self, grp_id: int, items) -> tuple:
         """Записать набранное в форме ГРП оборудование.
 
@@ -3010,7 +3074,8 @@ class GRPAppPG:
                  font=("Arial", 14, "bold"), fg="#546E7A").pack(pady=(14, 8))
 
         form = tk.Frame(frame)
-        form.pack(padx=16, pady=6)
+        form.pack(fill=tk.X, padx=16, pady=6)
+        form.grid_columnconfigure(1, weight=1)
 
         def field(row, label, width=20, initial=''):
             tk.Label(form, text=label, font=("Arial", 10)).grid(
@@ -3036,11 +3101,15 @@ class GRPAppPG:
         tk.Label(form, text="Сведения о ГРП (паспорт объекта)",
                  font=("Arial", 11, "bold"), fg="#546E7A").grid(
             row=5, column=0, columnspan=4, sticky=tk.W, pady=(12, 2))
-        passport_widgets = _grp_passport_form(form, start_row=6, values=values)
+        # Паспорт живёт в своей рамке: при сужении окна он меняет число
+        # колонок, а строка списка оборудования под ним остаётся на месте.
+        passport_holder = tk.Frame(form)
+        passport_holder.grid(row=6, column=0, columnspan=4, sticky='ew',
+                             pady=(0, 4))
+        passport_widgets = _grp_passport_form(passport_holder, values=values)
 
         original = self.db.get_equipment_by_grp(grp_id) if editing else []
-        equipment_editor = EquipmentListEditor(
-            self, form, grid_row=6 + _grp_passport_rows())
+        equipment_editor = EquipmentListEditor(self, form, grid_row=7)
         equipment_editor.load([equipment_card.form_item(row)
                                for row in original])
 
@@ -3155,7 +3224,7 @@ class GRPAppPG:
 
         try:
             saved = word_report_pg.generate_grp_docx(
-                self.db, grp_id, grp_name, filename, params=self.calc_params)
+                self.db, grp_id, grp_name, filename)
             messagebox.showinfo("Успех", f"Отчёт по ГРП «{grp_name}» сохранён:\n{saved}")
             self.statusbar.config(text=f"Word-отчёт по ГРП {grp_name} сохранён")
         except Exception as e:
@@ -3178,9 +3247,6 @@ class GRPAppPG:
             ("Раздел", f"2 Результаты расчёта по форме 6.2 — {labels}"),
             ("Оборудование", f"{len(equipment)} ед."),
             ("Замены в журнале", f"{self.db.count_replacements_by_grp(grp_id)}"),
-            ("Коэффициенты расчёта",
-             "заданы в окне расчёта" if self.calc_params is not None
-             else "рекомендуемые методикой"),
         ]
         for name, value in rows:
             line = tk.Frame(card)
@@ -3189,13 +3255,6 @@ class GRPAppPG:
                      width=20, anchor=tk.W).pack(side=tk.LEFT)
             tk.Label(line, text=value, font=("Arial", 9), anchor=tk.W,
                      wraplength=760, justify=tk.LEFT).pack(side=tk.LEFT)
-
-        tk.Label(card,
-                 text="Коэффициенты берутся те же, что показаны в «Расчёте "
-                      "алгоритмов»: экран и документ считаются одним и тем же "
-                      "ядром и не расходятся.",
-                 font=("Arial", 8), fg="#6c757d", anchor=tk.W,
-                 justify=tk.LEFT, wraplength=860).pack(anchor=tk.W, pady=(8, 0))
 
         buttons = tk.Frame(frame)
         buttons.pack(fill=tk.X, padx=12, pady=6)
@@ -3215,209 +3274,6 @@ class GRPAppPG:
         self.show_view('report')
         self.statusbar.config(text=f"Отчёт по ГРП «{grp[1]}»")
 
-    def add_tech_diagnostic(self):
-        grp = self._current_grp()
-        if grp is None:
-            return
-        grp_id = grp[0]
-
-        # Оборудование в работе: из него выбираются неисправности (n)
-        # и автоматически берётся общее количество (u).
-        active = [e for e in self.db.get_equipment_by_grp(grp_id) if not e[3]]
-        u_count = len(active)
-        if not u_count:
-            messagebox.showinfo(
-                "Информация",
-                "У ГРП нет оборудования в эксплуатации — диагностирование не выполняется")
-            return
-
-        window = Toplevel(self.root)
-        window.title("Техническое диагностирование")
-        window.transient(self.root)
-        window.grab_set()
-
-        tk.Label(window, text="🔧 Техническое диагностирование",
-                 font=("Arial", 14, "bold"), fg="#546E7A").pack(pady=10)
-
-        frame = tk.Frame(window)
-        frame.pack(pady=10, fill=tk.BOTH, expand=True)
-
-        # --- A: выбор из списка, ввод вручную не требуется
-        tk.Label(frame, text="Коэффициент A — узел редуцирования и фильтры:",
-                 font=("Arial", 10)).grid(row=0, column=0, columnspan=2, sticky=tk.W)
-        A_CHOICES = ("0 — замечаний нет", "0.1 — есть замечания")
-        a_var = tk.StringVar(value=A_CHOICES[0])
-        a_box = ttk.Combobox(frame, textvariable=a_var, values=A_CHOICES,
-                             state="readonly", width=36)
-        a_box.grid(row=1, column=0, sticky=tk.W, pady=(2, 12))
-
-        def _a() -> float:
-            return float(a_var.get().split(" — ")[0])
-
-        # --- n: отметка неисправного оборудования из списка
-        tk.Label(frame, text="n — отметьте оборудование с неисправностями "
-                             "(Ctrl для выбора нескольких):",
-                 font=("Arial", 10)).grid(row=2, column=0, columnspan=2, sticky=tk.W)
-
-        list_frame = tk.Frame(frame)
-        list_frame.grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=5)
-        eq_list = tk.Listbox(list_frame, selectmode=tk.MULTIPLE, width=60, height=8,
-                             font=("Arial", 9), exportselection=False, bd=1, relief="solid")
-        eq_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=eq_list.yview)
-        eq_list.configure(yscrollcommand=eq_scroll.set)
-        eq_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        eq_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        for eq in active:
-            eq_list.insert(tk.END, str(eq[1]))
-
-        marks = tk.Frame(frame)
-        marks.grid(row=4, column=0, columnspan=2, sticky=tk.W)
-        self._btn(marks, "Отметить все", lambda: eq_list.selection_set(0, tk.END),
-                  color='neutral', font_size=8, padx=8).pack(side=tk.LEFT, padx=(0, 6))
-        self._btn(marks, "Снять отметки", lambda: eq_list.selection_clear(0, tk.END),
-                  color='neutral', font_size=8, padx=8).pack(side=tk.LEFT)
-
-        # --- u: считается само, вручную не вводится
-        tk.Label(frame, text=f"u — всего оборудования в работе: {u_count}",
-                 font=("Arial", 10, "bold"), fg="#546E7A").grid(
-            row=5, column=0, columnspan=2, sticky=tk.W, pady=(12, 5))
-
-        # --- m и r: выбор стрелками
-        tk.Label(frame, text="m — разъёмных соединений с утечками:",
-                 font=("Arial", 10)).grid(row=6, column=0, sticky=tk.W, pady=4)
-        m_var = tk.StringVar(value="0")
-        ttk.Spinbox(frame, from_=0, to=999, textvariable=m_var,
-                    width=12).grid(row=6, column=1, sticky=tk.W, pady=4)
-
-        tk.Label(frame, text="r — всего разъёмных соединений:",
-                 font=("Arial", 10)).grid(row=7, column=0, sticky=tk.W, pady=4)
-        r_var = tk.StringVar(value=str(u_count))
-        ttk.Spinbox(frame, from_=0, to=999, textvariable=r_var,
-                    width=12).grid(row=7, column=1, sticky=tk.W, pady=4)
-
-        # --- живой пересчёт: выбор сразу виден в результате
-        preview = tk.Label(frame, text="", font=("Consolas", 10, "bold"),
-                           fg="#37474F", justify=tk.LEFT)
-        preview.grid(row=8, column=0, columnspan=2, sticky=tk.W, pady=(14, 0))
-
-        analyzer = self.tech_analyzer
-
-        def _ints(strict: bool = False):
-            try:
-                return int(m_var.get() or 0), int(r_var.get() or 0)
-            except ValueError:
-                if strict:
-                    raise ValueError("m и r должны быть целыми числами")
-                return 0, 0
-
-        def refresh(*_args):
-            m, r = _ints()
-            n = len(eq_list.curselection())
-            b = analyzer.calculate_coefficient_b(n, u_count)
-            c = analyzer.calculate_coefficient_c(m, r)
-            k = analyzer.calculate_coefficient_k(_a(), b, c)
-            rating, _rec = analyzer.get_technical_condition_rating(k)
-            preview.config(text=(
-                f"K = 1 - ({_a()} + {b:.4f} + {c:.4f}) = {k:.4f}\n"
-                f"n = {n}, u = {u_count}, m = {m}, r = {r}   →   {rating}"))
-
-        eq_list.bind('<<ListboxSelect>>', refresh)
-        a_box.bind('<<ComboboxSelected>>', refresh)
-        m_var.trace_add('write', refresh)
-        r_var.trace_add('write', refresh)
-        refresh()
-
-        def calculate_and_save():
-            try:
-                a = _a()
-                m, r = _ints(strict=True)
-                if r <= 0:
-                    raise ValueError("r должно быть больше нуля")
-                if m > r:
-                    raise ValueError(f"m ({m}) не может быть больше r ({r})")
-                n = len(eq_list.curselection())
-
-                b = analyzer.calculate_coefficient_b(n, u_count)
-                c = analyzer.calculate_coefficient_c(m, r)
-                k = analyzer.calculate_coefficient_k(a, b, c)
-
-                coef_data = {
-                    'a': a,
-                    'b': b,
-                    'c': c,
-                    'k': k,
-                    'n': n,
-                    'u': u_count,
-                    'm': m,
-                    'r': r,
-                    'diagnosis_date': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                }
-
-                self.db.save_technical_coefficients(grp_id, coef_data)
-
-                rating, rec = analyzer.get_technical_condition_rating(k)
-
-                result_text = f"""
-                ═══════════════════════════════════════
-                РЕЗУЛЬТАТЫ ДИАГНОСТИРОВАНИЯ
-                ═══════════════════════════════════════
-
-                A = {a}
-                B = {b:.4f}
-                C = {c:.4f}
-                K = 1 - ({a} + {b:.4f} + {c:.4f}) = {k:.4f}
-
-                n = {n}, u = {u_count}, m = {m}, r = {r}
-
-                Оценка состояния: {rating}
-                Рекомендация: {rec}
-                """
-
-                messagebox.showinfo("Результаты", result_text, parent=window)
-                window.destroy()
-                self.load_tech_history()
-                self.statusbar.config(text=f"Техническая диагностика для ГРП #{grp_id} выполнена")
-
-            except Exception as e:
-                messagebox.showerror("Ошибка", str(e), parent=window)
-
-        btn_frame = tk.Frame(window)
-        btn_frame.pack(pady=16)
-        self._btn(btn_frame, "🧮 Рассчитать и сохранить", calculate_and_save, color='indigo', font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
-        self._btn(btn_frame, "❌ Отмена", window.destroy, color='danger', font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
-        fit_window(window, min_width=700, min_height=600)
-
-    def load_tech_history(self):
-        grp = self._current_grp()
-        if grp is None:
-            return
-        grp_id = grp[0]
-        grp_name = grp[1]
-        self.tech_grp_label.config(text=grp_name)
-
-        coefficients = self.db.get_technical_coefficients(grp_id)
-
-        for row in self.tech_tree.get_children():
-            self.tech_tree.delete(row)
-
-        # (id, diagnosis_date, a, b, c, k, n, u, m, r)
-        for number, coef in enumerate(coefficients, start=1):
-            # Идентификатор записи — в iid строки: в графах его нет.
-            self.tech_tree.insert('', tk.END, iid=str(coef[0]), values=(
-                number,              # №
-                coef[1],             # Дата
-                coef[2],             # A
-                f"{coef[3]:.4f}",    # B
-                f"{coef[4]:.4f}",    # C
-                f"{coef[5]:.4f}",    # K
-                coef[6],             # n
-                coef[7],             # u
-                coef[8],             # m
-                coef[9]              # r
-            ))
-
-        self.statusbar.config(text=f"Загружена история для ГРП #{grp_id}: {len(coefficients)} записей")
-
     # === РАЗДЕЛ «ТЕХНИЧЕСКОЕ ДИАГНОСТИРОВАНИЕ» (ПРОТОКОЛ ПРОВЕРОК) ===
 
     def setup_diagnostics_tab(self):
@@ -3435,6 +3291,49 @@ class GRPAppPG:
                   color='warning', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
         self._btn(select_frame, "🗑 Удалить", self.delete_diagnostic_check,
                   color='danger', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
+        self._btn(select_frame, "📈 График изменений", self.open_diagnostics_chart,
+                  color='info', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
+
+        # Фильтр работает по уже загруженным проверкам: смена оборудования,
+        # параметра или дат перерисовывает таблицу без запроса к базе.
+        filter_frame = tk.Frame(self.diagnostics_tab)
+        filter_frame.pack(fill=tk.X, padx=10, pady=(4, 0))
+
+        tk.Label(filter_frame, text="Оборудование:", font=("Arial", 10)).pack(side=tk.LEFT)
+        self.diag_equipment_var = tk.StringVar(value=ALL_EQUIPMENT)
+        self.diag_equipment_combo = ttk.Combobox(
+            filter_frame, textvariable=self.diag_equipment_var, state='readonly',
+            width=24, values=[ALL_EQUIPMENT])
+        self.diag_equipment_combo.pack(side=tk.LEFT, padx=(5, 12))
+        self.diag_equipment_combo.bind('<<ComboboxSelected>>',
+                                       lambda _e: self._refresh_diagnostics_view())
+
+        tk.Label(filter_frame, text="Параметр:", font=("Arial", 10)).pack(side=tk.LEFT)
+        self.diag_parameter_var = tk.StringVar(value=ALL_PARAMETERS)
+        self.diag_parameter_combo = ttk.Combobox(
+            filter_frame, textvariable=self.diag_parameter_var, state='readonly',
+            width=26, values=[ALL_PARAMETERS])
+        self.diag_parameter_combo.pack(side=tk.LEFT, padx=(5, 12))
+        self.diag_parameter_combo.bind('<<ComboboxSelected>>',
+                                       lambda _e: self._refresh_diagnostics_view())
+
+        tk.Label(filter_frame, text="Дата с:", font=("Arial", 10)).pack(side=tk.LEFT)
+        self.diag_date_from = DateEntry(filter_frame, width=12)
+        self.diag_date_from.pack(side=tk.LEFT, padx=(5, 8))
+        tk.Label(filter_frame, text="по:", font=("Arial", 10)).pack(side=tk.LEFT)
+        self.diag_date_to = DateEntry(filter_frame, width=12)
+        self.diag_date_to.pack(side=tk.LEFT, padx=(5, 4))
+        tk.Label(filter_frame, text="(ДД.ММ.ГГГГ)", fg="#6c757d",
+                 font=("Arial", 8)).pack(side=tk.LEFT, padx=(0, 12))
+        for entry in (self.diag_date_from, self.diag_date_to):
+            entry.bind('<KeyRelease>', lambda _e: self._refresh_diagnostics_view())
+
+        self._btn(filter_frame, "✖ Сбросить фильтр",
+                  self._reset_diagnostics_filter, color='neutral',
+                  font_size=9, padx=8).pack(side=tk.LEFT)
+
+        # Проверки текущего ГРП кэшируются для фильтра и графика.
+        self._diag_rows = []
 
         table_frame = tk.LabelFrame(self.diagnostics_tab,
                                     text="Техническое диагностирование",
@@ -3467,20 +3366,77 @@ class GRPAppPG:
         grp_id, grp_name = grp[0], grp[1]
         self.diagnostics_grp_label.config(text=grp_name)
 
-        for row in self.diag_tree.get_children():
-            self.diag_tree.delete(row)
+        self._diag_rows = list(self.db.get_diagnostic_checks(grp_id) or [])
+        self._refresh_diagnostics_values()
+        self._refresh_diagnostics_view()
+        return grp_id
 
-        rows = self.db.get_diagnostic_checks(grp_id)
-        for number, row in enumerate(rows, start=1):
+    def _refresh_diagnostics_values(self):
+        """Списки оборудования и параметров в фильтре — из самих проверок."""
+        equipment = sorted({diagnostic_log.value(row, 'equipment')
+                            for row in self._diag_rows} - {''})
+        parameters = sorted({diagnostic_log.value(row, 'parameter')
+                             for row in self._diag_rows} - {''})
+
+        equipment_values = [ALL_EQUIPMENT] + equipment
+        self.diag_equipment_combo.config(values=equipment_values)
+        if self.diag_equipment_var.get() not in equipment_values:
+            self.diag_equipment_var.set(ALL_EQUIPMENT)
+
+        parameter_values = [ALL_PARAMETERS] + parameters
+        self.diag_parameter_combo.config(values=parameter_values)
+        if self.diag_parameter_var.get() not in parameter_values:
+            self.diag_parameter_var.set(ALL_PARAMETERS)
+
+    def _refresh_diagnostics_view(self):
+        """Показать проверки под текущий фильтр оборудования, параметра и дат."""
+        tree = self.diag_tree
+        tree.delete(*tree.get_children())
+
+        equipment = self.diag_equipment_var.get()
+        parameter = self.diag_parameter_var.get()
+        matched = diagnostic_log.filter_checks(
+            self._diag_rows,
+            '' if equipment == ALL_EQUIPMENT else equipment,
+            '' if parameter == ALL_PARAMETERS else parameter,
+            self._filter_date(self.diag_date_from),
+            self._filter_date(self.diag_date_to))
+
+        for number, row in enumerate(matched, start=1):
             # Идентификатор записи — в iid строки: в графах его нет, первой
             # графой идёт номер записи.
-            self.diag_tree.insert('', tk.END, iid=str(row[0]),
-                                  values=[number] + diagnostic_log.table_cells(row))
+            tree.insert('', tk.END, iid=str(row[0]),
+                        values=[number] + diagnostic_log.table_cells(row))
 
+        grp = self._current_grp()
+        grp_name = grp[1] if grp else ''
+        grp_id = grp[0] if grp else ''
+        total = len(self._diag_rows)
+        shown = (f"{total} записей" if len(matched) == total
+                 else f"{len(matched)} из {total} записей")
         self.statusbar.config(
             text=f"Техническое диагностирование ГРП «{grp_name}» (#{grp_id}): "
-                 f"{len(rows)} записей")
-        return grp_id
+                 f"{shown}")
+
+    def _reset_diagnostics_filter(self):
+        """Снять фильтр оборудования, параметра и дат — показать всё."""
+        self.diag_equipment_var.set(ALL_EQUIPMENT)
+        self.diag_parameter_var.set(ALL_PARAMETERS)
+        self.diag_date_from.delete(0, tk.END)
+        self.diag_date_to.delete(0, tk.END)
+        self._refresh_diagnostics_view()
+
+    def open_diagnostics_chart(self):
+        """Окно графика изменений проверяемого параметра по датам."""
+        grp = self._current_grp()
+        if grp is None:
+            return
+        rows = getattr(self, '_diag_rows', [])
+        if not rows:
+            messagebox.showinfo("График изменений",
+                                "У этого ГРП ещё нет записей диагностирования.")
+            return
+        DiagnosticsChartWindow(self.root, rows, grp[1])
 
     def _selected_diagnostic_check(self):
         """Запись проверки, выбранная в таблице (или None с предупреждением)."""
@@ -3581,7 +3537,10 @@ class GRPAppPG:
                 widget.set(text)
             else:
                 var = tk.StringVar(value=text)
-                widget = tk.Entry(body, width=34, textvariable=var)
+                if kind == 'date':
+                    widget = DateEntry(body, width=32, textvariable=var)
+                else:
+                    widget = tk.Entry(body, width=34, textvariable=var)
                 if kind == 'pressure':
                     pressure_vars[key] = var
             widget.grid(row=row, column=1, sticky=tk.W, pady=5)
@@ -3698,8 +3657,6 @@ class GRPAppPG:
             def build(frame):
                 return AlgorithmsWindow(
                     self.root, self.db, grp_id, equipment_data, grp_name,
-                    params=self.calc_params,
-                    on_params=self._remember_calc_params,
                     container=frame, on_close=self._close_algorithms)
 
             self._dynamic_view('algorithms', build)
@@ -3712,11 +3669,3 @@ class GRPAppPG:
         """Вернуться с расчёта на рабочий экран ГРП."""
         self.show_view("grp")
         self.load_home()
-
-    def _remember_calc_params(self, params: AlgorithmParams):
-        """Запомнить весовые коэффициенты, заданные в окне расчёта.
-
-        Отчёт Word формируется с ними, иначе пользователь увидит в .docx
-        числа, отличающиеся от только что посчитанных на экране.
-        """
-        self.calc_params = params

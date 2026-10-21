@@ -2,30 +2,33 @@
 
 import os
 
+# Сборка папкой (onedir), а не одним файлом: программа запускается быстрее,
+# а рядом с .exe кладутся docs/ и pgsql/ — встроенный PostgreSQL. Один файл
+# всё равно не смог бы нести 125 МБ сервера базы данных.
 _icon = 'icon.ico' if os.path.isfile('icon.ico') else None
 
-# docs/ весит ~75 МБ (альбом запчастей на 74 МБ), поэтому в сборку не входит:
-# каталог оборудования берётся из рабочей папки рядом с .exe (core.config.docs_path).
+# В сборку не попадает «Замены.xlsx»: это рабочий файл пользователя, а не
+# ресурс программы. При первом запуске он создаётся заново из базы.
 _datas = []
 if _icon:
     _datas.append(('icon.ico', '.'))
-for _name in ('icon.png', 'Замены.xlsx'):
-    if os.path.isfile(_name):
-        _datas.append((_name, '.'))
+if os.path.isfile('icon.png'):
+    _datas.append(('icon.png', '.'))
 
 a = Analysis(
     ['main_pg.py'],
     pathex=['.'],
     binaries=[],
     datas=_datas,
-    hiddenimports=['psycopg2', 'psycopg2.extras',
+    hiddenimports=['psycopg2', 'psycopg2.extras', 'psycopg2.pool',
+                   'seed', 'core.embedded_db',
                    'core.config', 'core.models', 'core.timefmt',
                    'db.database_pg',
                    'logic.algorithms', 'logic.documentary_analyzer',
-                   'logic.technical_analyzer_pg',
                    'integration.excel_sync', 'integration.pdf_parts_import',
                    'integration.word_report_pg',
-                   'ui.views_pg', 'ui.algorithms_view', 'ui.window_utils'],
+                   'ui.views_pg', 'ui.algorithms_view',
+                   'ui.diagnostics_chart', 'ui.window_utils'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -38,16 +41,13 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name='GRP_Analyzer',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -55,4 +55,13 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=_icon,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name='GRP_Analyzer',
 )

@@ -18,6 +18,7 @@ import re
 from typing import Dict, Optional, Sequence
 
 from core import equipment_card
+from core.lifetimes import date_key
 from core.timefmt import DurationError, years_to_text
 
 EMPTY = '—'
@@ -193,3 +194,32 @@ def table_index(key: str) -> int:
     чтение строки не сломается.
     """
     return 1 + [column for column, _label, _width in TABLE_COLUMNS].index(key)
+
+
+def filter_rows(rows, reason: str = '', date_from=None, date_to=None,
+                columns: Sequence[str] = DETAILED_COLUMNS) -> list:
+    """Записи журнала, подходящие под фильтр причины и диапазона дат.
+
+    reason — точная причина без учёта регистра (её выбирают из списка
+    причин, поэтому подстрока здесь смешала бы «износ» и «износ
+    уплотнения»); пустая строка — любая причина. date_from/date_to — (год,
+    месяц, день), как их возвращает core.lifetimes.date_key; None — граница
+    не задана. Запись без разбираемой даты при заданном диапазоне не
+    показывается: проверить, попадает ли она в него, нечем, и молча
+    приписать её к диапазону нельзя.
+    """
+    wanted = str(reason or '').strip().lower()
+    matched = []
+    for row in rows:
+        if wanted and value(row, 'reason', columns).strip().lower() != wanted:
+            continue
+        if date_from is not None or date_to is not None:
+            key = date_key(value(row, 'replace_date', columns))
+            if key is None:
+                continue
+            if date_from is not None and key < date_from:
+                continue
+            if date_to is not None and key > date_to:
+                continue
+        matched.append(row)
+    return matched

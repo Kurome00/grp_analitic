@@ -27,8 +27,6 @@ _UNIT_ALIASES = {
     'день': 'd', 'дня': 'd', 'дней': 'd', 'дн': 'd', 'дн.': 'd', 'сут': 'd', 'д': 'd',
 }
 
-_UNIT_ORDER = {'y': 0, 'm': 1, 'w': 2, 'd': 3}
-
 _TERM_RE = re.compile(
     r'(?P<value>[-−+]?\d+(?:[.,]\d+)?)\s*(?P<unit>[а-яa-z.]*)',
     re.IGNORECASE,

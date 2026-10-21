@@ -1,8 +1,8 @@
 from contextlib import contextmanager
 from typing import Dict, Iterator, List, Optional, Tuple
-from datetime import datetime
 
 import psycopg2
+from psycopg2 import pool as pg_pool
 
 from core.config import DB_CONFIG, REPLACEABLE_NORM_YEARS, part_norm
 from core.grp_passport import BASE_COLUMNS, COLUMNS, PASSPORT_COLUMNS, ROW_COLUMNS
@@ -18,8 +18,15 @@ class DatabasePG:
 
     _initialized = False
 
+    # Размер пула: приложению хватает одного соединения, запас нужен на
+    # случай, если запрос выполняется внутри другого. Больше пяти локальных
+    # соединений PostgreSQL не требуется — приложение однопоточное.
+    POOL_MIN = 1
+    POOL_MAX = 5
+
     def __init__(self, config: Dict = None):
         self.db_config = config or DB_CONFIG
+        self._pool = None
         if not DatabasePG._initialized:
             self.init_db()
             DatabasePG._initialized = True
@@ -75,22 +82,40 @@ class DatabasePG:
         finally:
             conn.close()
 
+    def _connection_pool(self) -> 'pg_pool.ThreadedConnectionPool':
+        """Пул соединений; создаётся при первом обращении к базе."""
+        if self._pool is None:
+            self._pool = pg_pool.ThreadedConnectionPool(
+                self.POOL_MIN, self.POOL_MAX, **self.db_config)
+        return self._pool
+
     @contextmanager
     def get_connection(self) -> Iterator['psycopg2.connection']:
-        """Соединение с БД в виде контекст-менеджера."""
+        """Соединение с БД в виде контекст-менеджера.
+
+        Соединения переиспользуются через пул: на этой машине рукопожатие
+        PostgreSQL занимает около 60 мс, и экран, читающий данные десятком
+        запросов, открывался с заметной паузой. Битая связь (сервер
+        перезапускали) в пул не возвращается — иначе каждый следующий запрос
+        падал бы на ней же.
+        """
+        pool = self._connection_pool()
         conn = None
         try:
-            conn = psycopg2.connect(**self.db_config)
+            conn = pool.getconn()
             yield conn
             conn.commit()
         except Exception as e:
             if conn is not None:
-                conn.rollback()
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001 — связь уже потеряна
+                    pass
             print("❌ Ошибка работы с PostgreSQL:", self._error_text(e))
             raise
         finally:
             if conn is not None:
-                conn.close()
+                pool.putconn(conn, close=bool(conn.closed))
 
     def init_db(self):
         """Инициализация базы данных - создание всех таблиц"""
@@ -771,6 +796,32 @@ class DatabasePG:
             ''', (equipment_id,))
             return cursor.fetchall()
 
+    def get_equipment_parts_full_by_grp(self, grp_id: int) -> Dict[int, List[Tuple]]:
+        """Запчасти всего оборудования ГРП одним запросом.
+
+        Строка — как у get_equipment_parts_full, но без equipment_id: он
+        вынесен в ключ словаря {equipment_id: [строки]}. Один запрос вместо
+        запроса на каждую единицу — расчёт открывается без паузы на
+        соединения и чтения по одному элементу.
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT ep.equipment_id, ep.id, ep.part_id, p.name, p.norm_years,
+                       ep.install_date::text, ep.removal_date::text,
+                       ep.part_number, p.is_replaceable
+                FROM equipment_parts ep
+                JOIN parts p ON p.id = ep.part_id
+                JOIN equipment e ON e.id = ep.equipment_id
+                WHERE e.grp_id = %s
+                ORDER BY ep.equipment_id, p.name,
+                         ep.install_date NULLS FIRST, ep.id
+            ''', (grp_id,))
+            result: Dict[int, List[Tuple]] = {}
+            for row in cursor.fetchall():
+                result.setdefault(row[0], []).append(row[1:])
+            return result
+
     def update_part_replaceable(self, part_id: int, is_replaceable: bool):
         """Отметить деталь в справочнике как заменяемую / не заменяемую."""
         with self.get_connection() as conn:
@@ -801,21 +852,6 @@ class DatabasePG:
             ''', (grp_id,))
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С ТЕХНИЧЕСКИМИ КОЭФФИЦИЕНТАМИ ===
-
-    def save_technical_coefficients(self, grp_id: int, coef_data: Dict):
-        """Сохранение технических коэффициентов"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                INSERT INTO technical_coefficients
-                (grp_id, coefficient_a, coefficient_b, coefficient_c, coefficient_k,
-                 n_count, u_count, m_count, r_count, diagnosis_date)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ''', (
-                grp_id, coef_data['a'], coef_data['b'], coef_data['c'], coef_data['k'],
-                coef_data['n'], coef_data['u'], coef_data['m'], coef_data['r'],
-                coef_data['diagnosis_date']
-            ))
 
     def get_technical_coefficients(self, grp_id: int) -> List[Tuple]:
         """История технических коэффициентов.

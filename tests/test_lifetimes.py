@@ -25,6 +25,7 @@ from core.lifetimes import (  # noqa: E402
     DAYS_IN_YEAR,
     add_years,
     age_years,
+    date_key,
     default_norm,
     driving_parts_remaining,
     expiry_date,
@@ -67,6 +68,34 @@ class ParseDateTests(unittest.TestCase):
         canonical = date(2021, 7, 14)
         for text in ('2021-07-14', '14.07.2021', '2021-07-14 00:00:00'):
             self.assertEqual(parse_date(text), canonical)
+
+
+class DateKeyTests(unittest.TestCase):
+    """Ключ даты для фильтров и графика — тот же, что понимает parse_date."""
+
+    def test_same_formats_give_same_key(self):
+        expected = (2021, 7, 14)
+        for text in ('2021-07-14', '14.07.2021', '14.07.21',
+                     '2021-07-14 00:00:00', '14.07.2021г'):
+            self.assertEqual(date_key(text), expected, text)
+
+    def test_date_objects(self):
+        self.assertEqual(date_key(date(2021, 7, 14)), (2021, 7, 14))
+        self.assertEqual(date_key(datetime(2021, 7, 14, 10, 30)), (2021, 7, 14))
+
+    def test_month_only_date_gets_first_day(self):
+        """«05.2023» — месяц известен, дня нет: в диапазон попадает с 1-го."""
+        self.assertEqual(date_key('05.2023'), (2023, 5, 1))
+        self.assertEqual(date_key('5.23'), (2023, 5, 1))
+
+    def test_garbage_has_no_key(self):
+        self.assertIsNone(date_key('мусор'))
+        self.assertIsNone(date_key(''))
+        self.assertIsNone(date_key(None))
+
+    def test_keys_sort_like_dates(self):
+        keys = [date_key(text) for text in ('2024-01-02', '2023-12-31', '2024-01-01')]
+        self.assertEqual(sorted(keys), [(2023, 12, 31), (2024, 1, 1), (2024, 1, 2)])
 
 
 class YearsBetweenTests(unittest.TestCase):

@@ -23,9 +23,10 @@
 коде: иначе расхождения вернутся.
 """
 
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 
 from core.config import EQUIPMENT_NORMS, FULL_CHECK_TERM, part_norm
 
@@ -81,6 +82,41 @@ def parse_date(value: DateLike) -> Optional[date]:
         except ValueError:
             continue
     return None
+
+
+# Неполная дата «ММ.ГГГГ»: месяц и год без числа. В журналах замен так
+# записывают ремонт, когда день неизвестен.
+_MONTH_YEAR = re.compile(r'^(\d{1,2})[.\-/](\d{2}|\d{4})$')
+
+
+def date_key(value: DateLike) -> Optional[Tuple[int, int, int]]:
+    """Дата как (год, месяц, день) — ключ для фильтров и графика.
+
+    Понимает те же форматы, что parse_date, и неполную дату «ММ.ГГГГ»:
+    её день принимается первым, иначе запись без дня выпадала бы из фильтра
+    по диапазону, хотя месяц у неё известен. None — даты нет или она не
+    разбирается.
+    """
+    if isinstance(value, datetime):
+        return (value.year, value.month, value.day)
+    if isinstance(value, date):
+        return (value.year, value.month, value.day)
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text.endswith('г'):
+        text = text.rstrip('гг').strip()
+    if not text:
+        return None
+    found = _MONTH_YEAR.match(text)
+    if found:
+        month, year = int(found.group(1)), int(found.group(2))
+        if len(found.group(2)) == 2:
+            year += 2000
+        if 1 <= month <= 12:
+            return (year, month, 1)
+    parsed = parse_date(value)
+    return (parsed.year, parsed.month, parsed.day) if parsed else None
 
 
 def years_between(start: DateLike, end: DateLike = None) -> Optional[float]:

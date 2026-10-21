@@ -159,57 +159,6 @@ class AlgorithmParams:
     reserve: float = 0.50
     max_diag_interval: float = 5.0
 
-    # Ручные значения самих поправок, 0…1. None — считать по формуле методики:
-    # протокола диагностики и режимной карты в базе нет, поэтому K_сост и
-    # K_эксл иначе всегда получаются равными 1.
-    k_state_manual: Optional[float] = None
-    k_cond_manual: Optional[float] = None
-    k_repair_manual: Optional[float] = None
-    k_fail_manual: Optional[float] = None
-
-    # Подписи ручных поправок: ключ поля → (имя в расчёте, человекочитаемое имя).
-    MANUAL_LABELS = (
-        ('k_state_manual', 'K_сост', 'K сост'),
-        ('k_cond_manual', 'K_эксл', 'K эксл (K усл)'),
-        ('k_repair_manual', 'K_рем', 'K рем'),
-        ('k_fail_manual', 'k_повр', 'k повр'),
-    )
-
-    def manual_values(self) -> List[Tuple[str, str, float]]:
-        """Заданные вручную поправки: (имя в расчёте, подпись, значение)."""
-        values = []
-        for attr, name, label in self.MANUAL_LABELS:
-            value = getattr(self, attr)
-            if value is not None:
-                values.append((name, label, float(value)))
-        return values
-
-    def as_rows(self) -> List[Tuple[str, str, str, str]]:
-        """Строки (параметр, значение, диапазон, назначение) для вкладки исходных данных."""
-        rows = [
-            ('α — вес отказа', num(self.alpha_fail, 2), '0…1',
-             f'k_повр = 1 − {num(self.alpha_fail, 2)}·N_отказ − {num(self.beta_damage, 2)}·N_поврежд'
-             f' (рекомендуется 0,05…0,25)'),
-            ('β — вес повреждения', num(self.beta_damage, 2), '0…1',
-             'повреждения слабее отказов (α > β), рекомендуется 0,05…0,15'),
-            ('θ — вес условий эксплуатации', num(self.theta_conditions, 2), '0…1',
-             f'K_эксл = 1 − θ·(1 − Усл_факт/Усл_норм), рекомендуется 0,05…0,20'),
-            ('δ — вес качества ремонта', num(self.delta_repair, 2), '0…1',
-             'K_рем = 1 − δ·(1 − Рем_факт/Рем_норм), рекомендуется 0,05…0,20'),
-            ('K_запаса', num(self.reserve, 2), '0…1',
-             'запас на непредсказуемость отказа процесса, рекомендуется 0,3…0,7'),
-            ('T_макс — макс. междиагностический интервал',
-             num(self.max_diag_interval, 1), 'больше 0',
-             'Правила МЧС Республики Беларусь, рекомендуется 5 лет'),
-        ]
-        # Ручные поправки показываем только когда они заданы: иначе таблица
-        # распухает строками, которые ничего не меняют.
-        for name, label, value in self.manual_values():
-            rows.append((f'{name} — задано вручную', num(value, 3), '0…1',
-                         f'{label}: значение введено в окне расчёта, формула '
-                         f'методики для него не применяется'))
-        return rows
-
 
 @dataclass
 class Step:
@@ -260,8 +209,6 @@ class ElementResult:
     k_fail_note: str = ''
     n_fail: int = 0
     n_damage: int = 0
-    # Имена поправок, заданных вручную в окне расчёта: 'K_сост', 'K_эксл' и т.д.
-    k_manual: List[str] = field(default_factory=list)
 
     # Шаг 7 — некратные замены
     replacement_sum: Optional[float] = None
@@ -303,7 +250,6 @@ class ElementResult:
             'k_fail_note': self.k_fail_note,
             'n_fail': self.n_fail,
             'n_damage': self.n_damage,
-            'k_manual': list(self.k_manual),
             'replacement_sum': self.replacement_sum,
             'replacement_note': self.replacement_note,
             'z_element': self.z_element,
@@ -377,27 +323,6 @@ DEADLINE_ALGORITHMS: Tuple[int, ...] = (3, 4)
 # остальные коэффициенты к элементу не входят, их учёт — в методиках 3-5.
 FULL_FACTOR_ALGORITHMS: Tuple[int, ...] = (2, 3, 4)
 
-# Методики, где итог по ГРП — минимум по критическим элементам (принцип слабого
-# звена). Методики 0 и 1 считают среднее арифметическое по всем элементам.
-WEAK_LINK_ALGORITHMS: Tuple[int, ...] = (2, 3, 4)
-
-
-@dataclass
-class Deadline:
-    """Срок по одной методике: ресурс, дата диагностирования, слабые звенья."""
-    algorithm_number: int
-    algorithm_name: str
-    result: float
-    next_diagnosis: float
-    weak_element: Optional[str]
-    weak_links: List[Dict] = field(default_factory=list)
-    recommendation: str = ''
-    error: Optional[str] = None
-
-    @property
-    def is_valid(self) -> bool:
-        return not self.error
-
 
 @dataclass
 class WeakLink:
@@ -408,12 +333,6 @@ class WeakLink:
     part: Optional[str] = None
     part_norm: Optional[float] = None
     part_age: Optional[float] = None
-
-    def describe(self) -> str:
-        base = f'{self.element} — {years_to_text(self.z_element)}'
-        if self.part:
-            return f'{base} (деталь «{self.part}»'
-        return base
 
     def as_dict(self) -> Dict:
         return {
@@ -484,70 +403,17 @@ def collect_weak_links(result: AlgorithmResult) -> List[WeakLink]:
     return links
 
 
-def build_deadlines(results: Dict[int, AlgorithmResult],
-                    numbers: Tuple[int, ...] = DEADLINE_ALGORITHMS
-                    ) -> List[Deadline]:
-    """Сроки по заданным методикам + слабые звенья каждого."""
-    deadlines = []
-    for number in numbers:
-        result = results.get(number)
-        if result is None:
-            deadlines.append(Deadline(
-                algorithm_number=number,
-                algorithm_name=ALGORITHM_TITLES.get(number, algo_label(number)),
-                result=0.0, next_diagnosis=0.0, weak_element=None,
-                error='методика не рассчитана'))
-            continue
-        deadlines.append(Deadline(
-            algorithm_number=number,
-            algorithm_name=result.algorithm_name,
-            result=result.result,
-            next_diagnosis=result.next_diagnosis,
-            weak_element=result.weak_element,
-            weak_links=collect_weak_links(result),
-            recommendation=result.recommendation,
-            error=result.error,
-        ))
-    return deadlines
+def algo_label(number: int) -> str:
+    """Подпись методики для интерфейса и отчётов: «Алгоритм 3».
 
-
-def algo_number(number: int) -> int:
-    """Номер методики в нумерации, которую видит пользователь: 0-4 → 1-5.
-
-    Внутри программы методики остаются с нуля: индексы нужны для обращения к
-    calculate_algorithm_N и ключам словарей результатов. Пересчитывать всю
-    нумерацию в коде незачем и опасно — достаточно сдвигать её на выходе.
-
+    Внутри программы методики нумеруются с нуля (индексы 0-4 нужны для
+    calculate_algorithm_N и ключей словарей), а пользователь видит 1-5.
     ВАЖНО: любая строка с номером методики, которую видит пользователь
     (интерфейс, Word-отчёт, трассировка), обязана строиться через
-    algo_number()/algo_label(). Номер, вписанный руками в текст, рано или
-    поздно разойдётся с той нумерацией, которую видит пользователь.
+    algo_label(). Номер, вписанный руками в текст, рано или поздно
+    разойдётся с той нумерацией, которую видит пользователь.
     """
-    return number + 1
-
-
-def algo_label(number: int) -> str:
-    """Подпись методики для интерфейса и отчётов: «Алгоритм 3»."""
     return f'Алгоритм {number + 1}'
-
-
-# Исходный документ, из которого взята методика. Нумерация документов
-# разработчиков (1-4) не совпадает с нумерацией приложения (1-5): например,
-# методика приложения «Алгоритм 4» пришла из документа «Алгоритм
-# 3-без календаря». Чтобы отчёт не выглядел противоречивым, источник
-# указывается явно рядом с названием методики.
-ALGORITHM_SOURCES = {
-    0: '«Алгоритмы-(все до корректировки).pdf»',
-    1: '«Алгоритмы-(все до корректировки).pdf»',
-    2: '«Алгоритмы-(все до корректировки).pdf», «Алг3-схема данных.pdf»',
-    3: '«Алгоритм 3-без календаря-5+.pdf»',
-    4: '«Алгоритм 3-без календаря-5+.pdf», «Алгоритм4.pdf»',
-}
-
-
-def algo_source(number: int) -> str:
-    """Название исходного документа методики для пояснений и отчёта."""
-    return ALGORITHM_SOURCES.get(number, '—')
 
 
 # Основная методика расчёта: скорректированная редакция (внутренний индекс 3,
@@ -835,29 +701,6 @@ class GRPResourceCalculator:
         self._calc_k_cond(element, equip)
         self._calc_k_repair(element, equip)
         self._calc_k_fail(element, equip)
-        self._apply_manual_coefficients(element)
-
-    def _apply_manual_coefficients(self, element: ElementResult) -> None:
-        """Заменяет поправки, заданные вручную, сохраняя расчёт и формулы.
-
-        Идёт отдельным шагом после `_calc_k_*`, а не ранним выходом внутри них:
-        так остаются заполненными k_state_detail и подсказки с формулами —
-        в «Пошаговом расчёте» видно и то, что дала бы методика, и то, что
-        принято по вводу пользователя.
-        """
-        attributes = {
-            'K_сост': ('k_state', 'k_state_note'),
-            'K_эксл': ('k_cond', 'k_cond_note'),
-            'K_рем': ('k_repair', 'k_repair_note'),
-            'k_повр': ('k_fail', 'k_fail_note'),
-        }
-        for name, _label, value in self.params.manual_values():
-            value = max(0.0, min(1.0, value))
-            attr, note_attr = attributes[name]
-            setattr(element, attr, value)
-            setattr(element, note_attr,
-                    f'задано вручную в окне расчёта: {name} = {num(value, 4)}')
-            element.k_manual.append(name)
 
     def _calc_k_state(self, element: ElementResult, equip: Dict) -> None:
         """K_сост = 1 − (1/n)·Σ |Δij| / Допускij.
@@ -1059,12 +902,6 @@ class GRPResourceCalculator:
             self._finalize_element(element, full=full_factors)
             prepared.append(element)
         return prepared, [e for e in prepared if e.used]
-
-    def _skip_elements(self, elements: List[ElementResult]) -> None:
-        for element in elements:
-            if element.used:
-                continue
-            element.z_element = 0.0
 
     # -- общие блоки трассировки ------------------------------------------
 

@@ -344,5 +344,117 @@ class TestValues(unittest.TestCase):
         self.assertEqual(values['result'], '')
 
 
+class FilterChecksTests(unittest.TestCase):
+    """Фильтр диагностирования: оборудование, параметр и диапазон дат."""
+
+    def row(self, equipment='Регулятор давления РДБК1-50',
+            parameter='Давление на выходе', check_date='2024-03-12'):
+        """Проверка с заданными полями, остальные — из образца."""
+        base = row_with('equipment', equipment)
+        base = row_with('parameter', parameter, base=base)
+        return row_with('check_date', check_date, base=base)
+
+    def rows(self):
+        return [self.row(),
+                self.row(check_date='2023-06-01'),
+                self.row(equipment='ПЗК-1', check_date='2024-01-05'),
+                self.row(parameter='Давление срабатывания ПЗК',
+                         check_date='2023-09-09'),
+                self.row(check_date='2022-01-15')]
+
+    def test_empty_filter_keeps_everything(self):
+        rows = self.rows()
+        self.assertEqual(diagnostic_log.filter_checks(rows), rows)
+
+    def test_equipment_is_exact_not_a_substring(self):
+        """«ПЗК» не должен показывать проверки «ПЗК-1»."""
+        self.assertEqual(diagnostic_log.filter_checks(
+            self.rows(), equipment='ПЗК'), [])
+        matched = diagnostic_log.filter_checks(self.rows(), equipment='ПЗК-1')
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(diagnostic_log.value(matched[0], 'equipment'), 'ПЗК-1')
+
+    def test_parameter_is_exact_not_a_substring(self):
+        """«Давление» — не значение проверки, поэтому ничего не выбирает."""
+        self.assertEqual(diagnostic_log.filter_checks(
+            self.rows(), parameter='Давление'), [])
+        self.assertEqual(len(diagnostic_log.filter_checks(
+            self.rows(), parameter='давление на выходе')), 4)
+
+    def test_date_range_includes_both_bounds(self):
+        matched = diagnostic_log.filter_checks(
+            self.rows(), date_from=(2024, 3, 12), date_to=(2024, 3, 12))
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(diagnostic_log.value(matched[0], 'check_date'),
+                         '2024-03-12')
+
+    def test_undated_record_is_hidden_when_range_is_set(self):
+        rows = [row_with('check_date', 'без даты')]
+        self.assertEqual(diagnostic_log.filter_checks(
+            rows, date_from=(2020, 1, 1)), [])
+        self.assertEqual(diagnostic_log.filter_checks(rows), rows)
+
+    def test_conditions_combine(self):
+        matched = diagnostic_log.filter_checks(
+            self.rows(), equipment='Регулятор давления РДБК1-50',
+            parameter='Давление на выходе', date_from=(2024, 1, 1))
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(diagnostic_log.value(matched[0], 'check_date'),
+                         '2024-03-12')
+
+
+class ChartPointsTests(unittest.TestCase):
+    """Точки графика: значения параметра по датам, отклонения — красным."""
+
+    def rows(self):
+        return [
+            CHECK_ROW,
+            row_with('check_date', '2023-06-01'),
+            DEVIATION_ROW,
+            row_with('parameter', 'Давление срабатывания ПЗК'),
+            row_with('fact_max', 'без числа'),
+        ]
+
+    def test_points_only_from_the_chosen_parameter(self):
+        points = diagnostic_log.chart_points(
+            self.rows(), 'Давление на выходе', 'fact_max')
+        self.assertEqual(len(points), 3)
+
+    def test_points_are_sorted_by_date(self):
+        points = diagnostic_log.chart_points(
+            self.rows(), 'Давление на выходе', 'fact_max')
+        self.assertEqual([point['date'] for point in points],
+                         sorted(point['date'] for point in points))
+
+    def test_value_comes_from_the_chosen_column(self):
+        points = diagnostic_log.chart_points(
+            self.rows(), 'Давление на выходе', 'fact_min')
+        # Четыре проверки параметра с числовым «факт мин»; «без числа»
+        # отбрасывается только в той графе, по которой строится график.
+        self.assertEqual([point['value'] for point in points],
+                         [1.28, 1.28, 1.28, 1.28])
+
+    def test_tolerance_and_result_are_kept(self):
+        points = diagnostic_log.chart_points(
+            self.rows(), 'Давление на выходе', 'fact_max')
+        self.assertEqual(points[-1]['tol_max'], 1.35)
+        self.assertEqual(points[-1]['result'], 'отклонение от нормы')
+
+    def test_equipment_narrows_the_points(self):
+        rows = [row_with('equipment', 'ПЗК-1'), CHECK_ROW]
+        points = diagnostic_log.chart_points(
+            rows, 'Давление на выходе', 'fact_max', equipment='ПЗК-1')
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]['equipment'], 'ПЗК-1')
+
+    def test_rows_without_a_number_or_date_are_skipped(self):
+        rows = [row_with('fact_max', 'без числа'),
+                row_with('check_date', 'мусор'),
+                CHECK_ROW]
+        points = diagnostic_log.chart_points(
+            rows, 'Давление на выходе', 'fact_max')
+        self.assertEqual(len(points), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -281,5 +281,77 @@ class TestResidual(unittest.TestCase):
             repair_journal.parse_residual('5 лет, продлён')
 
 
+class FilterRowsTests(unittest.TestCase):
+    """Фильтр журнала: причина выбирается из списка, даты задают диапазон."""
+
+    def row(self, reason='Износ седла', replace_date='2023-05-12'):
+        """Запись с заданными причиной и датой, остальные поля — из образца."""
+        base = row_with('replace_date', replace_date)
+        return row_with('reason', reason, base=base)
+
+    def rows(self):
+        return [self.row(),
+                self.row(reason='Износ уплотнения'),
+                self.row(replace_date='2021-12-31'),
+                self.row(replace_date='05.2023')]
+
+    def test_empty_filter_keeps_everything(self):
+        rows = self.rows()
+        self.assertEqual(repair_journal.filter_rows(rows), rows)
+
+    def test_reason_is_exact_not_a_substring(self):
+        """«Износ седла» не должен показывать «Износ уплотнения»."""
+        matched = repair_journal.filter_rows(self.rows(), 'износ седла')
+        self.assertEqual(len(matched), 3)
+        self.assertEqual(
+            {repair_journal.value(row, 'reason') for row in matched},
+            {'Износ седла'})
+
+    def test_reason_ignores_case_and_spaces(self):
+        rows = [self.row('Износ седла'), self.row('Износ уплотнения')]
+        self.assertEqual(len(repair_journal.filter_rows(rows, '  ИЗНОС СЕДЛА ')),
+                         1)
+
+    def test_date_range_includes_both_bounds(self):
+        rows = [self.row(replace_date='2022-12-31'),
+                self.row(replace_date='2023-05-12'),
+                self.row(replace_date='2024-01-01')]
+        matched = repair_journal.filter_rows(
+            rows, date_from=(2023, 1, 1), date_to=(2023, 12, 31))
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(repair_journal.value(matched[0], 'replace_date'),
+                         '2023-05-12')
+
+    def test_month_only_date_belongs_to_its_month(self):
+        """«05.2023» — день неизвестен, но месяц и год известны."""
+        rows = [self.row(replace_date='05.2023')]
+        self.assertEqual(len(repair_journal.filter_rows(
+            rows, date_from=(2023, 5, 1), date_to=(2023, 5, 31))), 1)
+        self.assertEqual(repair_journal.filter_rows(
+            rows, date_from=(2023, 6, 1)), [])
+
+    def test_undated_record_is_hidden_when_range_is_set(self):
+        rows = [row_with('replace_date', 'без даты')]
+        self.assertEqual(repair_journal.filter_rows(
+            rows, date_from=(2020, 1, 1)), [])
+        self.assertEqual(repair_journal.filter_rows(rows), rows)
+
+    def test_reason_and_dates_combine(self):
+        rows = [self.row('Износ седла', '2023-05-12'),
+                self.row('Износ седла', '2020-01-01'),
+                self.row('Обрыв мембраны', '2023-05-12')]
+        matched = repair_journal.filter_rows(
+            rows, 'Износ седла', date_from=(2021, 1, 1))
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(repair_journal.value(matched[0], 'replace_date'),
+                         '2023-05-12')
+
+    def test_works_with_the_short_by_grp_row(self):
+        """Запасная выборка читается по своему списку колонок."""
+        matched = repair_journal.filter_rows(
+            [BY_GRP_ROW], 'Износ седла', columns=repair_journal.BY_GRP_COLUMNS)
+        self.assertEqual(len(matched), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
