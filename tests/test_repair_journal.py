@@ -1,11 +1,12 @@
-"""Ремонтный журнал: порядок граф, чтение строки, остаточный ресурс после ремонта.
+"""Ремонтный журнал: порядок граф, чтение строки, влияние на срок службы.
 
 Тесты фиксируют:
 
-* порядок граф таблицы — он задан заказчиком и повторяет бумажный журнал
-  (дата ремонта, место работы, что заменено, причина, наработка до ремонта,
-  остаточный ресурс, документ-основание, ответственный, вид работ,
-  примечание), поэтому перестановка граф ломает документ, а не только экран;
+* порядок граф таблицы — он задан заказчиком (дата ремонта, оборудование,
+  место работы, что заменено, причина, влияние на срок, документ-основание,
+  ответственный, вид работ, примечание), поэтому перестановка граф ломает
+  документ, а не только экран; наработка и остаточный ресурс хранятся в
+  записи, но в журнале не показываются;
 * прежние поля записи («Лида.xlsx»: дата, обозначение, тип, модель,
   изготовитель, вид работ, причина, ответственный) сохраняют свои индексы в
   строке выборки — по ним заполняются «Замены.xlsx», отчёт Word и расчёт;
@@ -47,8 +48,8 @@ BY_GRP_ROW = (5, '2023-05-12', 'С-150', 'Регулятор', 'КРОН-150',
               'плановый')
 
 # Порядок граф, заданный заказчиком. Первой идёт «№» — номер записи в списке.
-REQUESTED_ORDER = ('replace_date', 'scheme_number', 'part', 'reason',
-                   'hours_before', 'residual_after', 'document', 'supervisor',
+REQUESTED_ORDER = ('replace_date', 'equipment', 'scheme_number', 'part',
+                   'reason', 'life_effect', 'document', 'supervisor',
                    'work_type', 'note')
 
 
@@ -89,12 +90,12 @@ class TestColumns(unittest.TestCase):
         self.assertEqual(len(set(keys)), len(keys))
         self.assertEqual(len(set(labels)), len(labels))
 
-    def test_every_extra_column_is_shown_and_asked(self):
-        """У новой графы есть и колонка в таблице, и поле формы."""
+    def test_hours_and_residual_are_hidden_but_kept(self):
+        """Наработка и остаток не показываются, но не теряются при правке."""
         shown = {key for key, _label, _width in repair_journal.TABLE_COLUMNS}
         asked = {key for key, _label, _hint in repair_journal.FORM_FIELDS}
-        self.assertEqual(set(repair_journal.EXTRA_COLUMNS) - shown, set())
-        self.assertEqual(set(repair_journal.EXTRA_COLUMNS) - asked, set())
+        self.assertEqual({'hours_before', 'residual_after'} & shown, set())
+        self.assertEqual({'hours_before', 'residual_after'} - asked, set())
 
     def test_form_labels_are_unique(self):
         labels = [label for _key, label, _hint in repair_journal.FORM_FIELDS]
@@ -195,9 +196,23 @@ class TestReading(unittest.TestCase):
         cells = repair_journal.table_cells(row_with('scheme_number', '11'))
         self.assertEqual(cells[column('scheme_number')], '11')
 
+    def test_equipment_column_comes_from_the_linked_unit(self):
+        cells = repair_journal.table_cells(DETAILED_ROW)
+        self.assertEqual(cells[column('equipment')], 'КРОН-150')
+        self.assertEqual(repair_journal.table_cells(
+            row_with('equipment_name', ''))[column('equipment')], 'КРОН-150')
+
+    def test_life_effect_is_shown_for_records_that_reset_the_life(self):
+        self.assertEqual(
+            repair_journal.table_cells(DETAILED_ROW)[column('life_effect')],
+            'Да')
+        self.assertEqual(
+            repair_journal.table_cells(
+                row_with('effect', ''))[column('life_effect')],
+            repair_journal.EMPTY)
+
     def test_effect_of_a_record_is_readable_from_the_record(self):
-        """Влияние на срок в таблице не показывается, но о нём предупреждают
-        при удалении — значение читается из самой записи."""
+        """Effect хранится в записи: по нему подсвечивается строка журнала."""
         self.assertEqual(
             repair_journal.value(DETAILED_ROW, 'effect',
                                  repair_journal.RECORD_COLUMNS), 'part')
@@ -273,7 +288,7 @@ class TestResidual(unittest.TestCase):
         self.assertEqual(repair_journal.parse_residual(' 5 лет '), '5 лет')
         self.assertEqual(repair_journal.parse_residual(''), '')
         self.assertEqual(repair_journal.parse_residual('Не нормируется'),
-                         equipment_card.NOT_NORMED)
+                         'не нормируется')
 
     def test_parse_residual_rejects_other_text(self):
         """«5 лет, продлён» в графе ресурса неотличимо от описки."""

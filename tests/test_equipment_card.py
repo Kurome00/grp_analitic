@@ -302,5 +302,72 @@ class TestNames(unittest.TestCase):
         self.assertIs(equipment_card.find_by_name([shifted], ROW[1]), shifted)
 
 
+class FilterRowsTests(unittest.TestCase):
+    """Фильтр списка оборудования: тип, поиск, номер по схеме, дата монтажа."""
+
+    def row(self, equip_id=1, name='Фильтр ФЭЁ', equip_type='Фильтры',
+            scheme_number='3', install_date='2023-05-12'):
+        cells = [''] * len(equipment_card.ROW_COLUMNS)
+        cells[0] = equip_id
+        cells[1] = name
+        cells[2] = install_date
+        cells[equipment_card.ROW_COLUMNS.index('equip_type')] = equip_type
+        cells[equipment_card.ROW_COLUMNS.index('scheme_number')] = scheme_number
+        return tuple(cells)
+
+    def rows(self):
+        return [self.row(),
+                self.row(equip_id=2, name='Регулятор РДБК1',
+                         equip_type='Регуляторы', scheme_number='4',
+                         install_date='2021-12-31'),
+                self.row(equip_id=3, equip_type='', install_date='05.2023')]
+
+    def test_empty_filter_keeps_everything(self):
+        rows = self.rows()
+        self.assertEqual(equipment_card.filter_rows(rows), rows)
+
+    def test_name_is_a_case_insensitive_substring(self):
+        matched = equipment_card.filter_rows(self.rows(), name=' фэЕ ')
+        self.assertEqual([row[0] for row in matched], [1, 3])
+
+    def test_type_is_exact_and_inferred_for_untagged_rows(self):
+        """У старой записи нет типа в паспорте, но он виден по наименованию."""
+        matched = equipment_card.filter_rows(self.rows(), equip_type='фильтры')
+        self.assertEqual([row[0] for row in matched], [1, 3])
+        self.assertEqual(equipment_card.filter_rows(
+            self.rows(), equip_type='Клапаны'), [])
+
+    def test_scheme_number_is_a_substring(self):
+        matched = equipment_card.filter_rows(self.rows(), scheme_number=' 4 ')
+        self.assertEqual([row[0] for row in matched], [2])
+
+    def test_install_date_range_includes_both_bounds(self):
+        rows = [self.row(install_date='2022-12-31'),
+                self.row(equip_id=2, install_date='2023-05-12'),
+                self.row(equip_id=3, install_date='2024-01-01')]
+        matched = equipment_card.filter_rows(
+            rows, date_from=(2023, 1, 1), date_to=(2023, 12, 31))
+        self.assertEqual([row[0] for row in matched], [2])
+
+    def test_month_only_date_belongs_to_its_month(self):
+        rows = [self.row(install_date='05.2023')]
+        self.assertEqual(len(equipment_card.filter_rows(
+            rows, date_from=(2023, 5, 1), date_to=(2023, 5, 31))), 1)
+        self.assertEqual(equipment_card.filter_rows(
+            rows, date_from=(2023, 6, 1)), [])
+
+    def test_undated_row_is_hidden_when_range_is_set(self):
+        rows = [self.row(install_date='без даты')]
+        self.assertEqual(equipment_card.filter_rows(
+            rows, date_from=(2020, 1, 1)), [])
+        self.assertEqual(equipment_card.filter_rows(rows), rows)
+
+    def test_filters_combine(self):
+        matched = equipment_card.filter_rows(
+            self.rows(), equip_type='Фильтры', name='фэё',
+            scheme_number='3', date_from=(2023, 1, 1))
+        self.assertEqual([row[0] for row in matched], [1, 3])
+
+
 if __name__ == '__main__':
     unittest.main()

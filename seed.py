@@ -39,14 +39,56 @@ from core.lifetimes import DAYS_IN_YEAR, years_between
 DB_NAME = DB_CONFIG['database']
 
 
+def _refresh_db_config_from_env():
+    """Подхватывает параметры БД, выставленные embedded bootstrap."""
+    global DB_NAME
+    for key, env_key in (
+        ('host', 'GRP_DB_HOST'),
+        ('port', 'GRP_DB_PORT'),
+        ('database', 'GRP_DB_NAME'),
+        ('user', 'GRP_DB_USER'),
+        ('password', 'GRP_DB_PASSWORD'),
+    ):
+        value = os.getenv(env_key)
+        if value:
+            DB_CONFIG[key] = value
+    DB_NAME = DB_CONFIG['database']
+
+
+def _try_embedded_bootstrap():
+    try:
+        from core.embedded_db import bootstrap
+        status = bootstrap()
+    except Exception as exc:
+        print(f"[!] Не удалось запустить встроенный PostgreSQL: {exc}")
+        return False
+    if status.active:
+        _refresh_db_config_from_env()
+        print(f"[+] Используется встроенный PostgreSQL (порт {status.port})")
+        return True
+    if status.error:
+        print(f"[!] Встроенный PostgreSQL недоступен: {status.error}")
+    return False
+
+
 def connect_admin():
     admin = dict(DB_CONFIG)
     admin["database"] = "postgres"
-    return psycopg2.connect(**admin)
+    try:
+        return psycopg2.connect(**admin)
+    except psycopg2.OperationalError:
+        if _try_embedded_bootstrap():
+            admin = dict(DB_CONFIG)
+            admin["database"] = "postgres"
+            return psycopg2.connect(**admin)
+        raise
 
 
 def ensure_database():
-    conn = connect_admin()
+    try:
+        conn = connect_admin()
+    except psycopg2.OperationalError:
+        raise
     conn.autocommit = True
     with conn.cursor() as cur:
         cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (DB_NAME,))

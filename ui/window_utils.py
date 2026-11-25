@@ -79,7 +79,7 @@ def fit_window(window: tk.Toplevel, master: Optional[tk.Misc] = None,
             px, py, pw, ph = 0, 0, screen_w, screen_h
         x = px + (pw - width) // 2
         y = py + (ph - height) // 3       # чуть выше центра — ближе к рукам
-        # Прижимаем окно к рабочей области: иначе широкое окно алгоритмов
+        # Прижимаем окно к рабочей области: иначе широкое окно расчёта
         # (высота почти во весь экран) уезжает за нижний край.
         x = max(0, min(x, screen_w - width))
         y = max(0, min(y, screen_h - height))

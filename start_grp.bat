@@ -4,15 +4,10 @@ rem поэтому файл работает после клонирования
 setlocal
 cd /d "%~dp0"
 
-rem If the system PostgreSQL service is not running (after a reboot the
-rem service may fail before drive D: is ready), start the installed build
-rem instead: it carries its own PostgreSQL and does not need the service.
-net start 2>nul | findstr /I /C:"postgresql-x64-16" >nul 2>&1
-if not errorlevel 1 goto :localdb
-if not exist "%LOCALAPPDATA%\Programs\GRP Analyzer\GRP_Analyzer.exe" goto :localdb
-echo PostgreSQL service is stopped - launching the installed app.
-start "" "%LOCALAPPDATA%\Programs\GRP Analyzer\GRP_Analyzer.exe"
-exit /b 0
+rem Всегда запускаем версию из этой папки, чтобы локальные изменения
+rem применялись сразу. Для работы нужен запущенный PostgreSQL.
+rem Если служба остановлена (например после перезагрузки), пробуем запустить её.
+net start postgresql-x64-16 >nul 2>&1
 :localdb
 
 py -X utf8 -c "import tkinter, psycopg2, docx" 2>nul

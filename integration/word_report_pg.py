@@ -7,13 +7,12 @@
 * титульный лист;
 * раздел 1 — «Сведения о ГРП»: таблица по полям, которые пользователь ввёл в
   карточке ГРП (см. core.grp_passport);
-* раздел 2 — форма 6.2 «Результаты расчёта остаточного ресурса» по двум
-  методикам, «Алгоритм 3» и «Алгоритм 4» окна расчёта;
+* раздел 2 — форма 6.2 «Результаты расчёта остаточного ресурса»;
 * подписи исполнителей.
 
 Форму 6.2 собирает чистая функция form62_rows: она же проверяется тестами,
 поэтому числа в отчёте не могут разойтись с тем, что пользователь видит в
-окне «Алгоритмы».
+окне расчёта.
 """
 from datetime import date, datetime
 from typing import Dict, List, Optional
@@ -30,13 +29,12 @@ from core.grp_passport import report_rows
 from core.lifetimes import expiry_date, parse_date
 from core.timefmt import month_year_text
 from logic.algorithms import (
-    ALGORITHM_TITLES,
     DAMAGE_MARKERS,
     FAILURE_MARKERS,
     POOR_REPAIR_MARKERS,
+    PRIMARY_ALGORITHM,
     AlgorithmParams,
     ElementResult,
-    algo_label,
     calculate_all_algorithms,
     num,
 )
@@ -438,7 +436,7 @@ def _load_journal(db, grp_id):
 
 
 def _calc_inputs(db, grp_id, equipment_rows, journal):
-    """Входные данные для расчёта остаточного ресурса по алгоритмам."""
+    """Входные данные для расчёта остаточного ресурса."""
     payload = []
     for row in equipment_rows:
         row = list(row) + [None] * 4
@@ -478,9 +476,8 @@ def _calc_inputs(db, grp_id, equipment_rows, journal):
 # Форма 6.2
 # ---------------------------------------------------------------------------
 
-# Методики, по которым печатается форма. В окне расчёта они называются
-# «Алгоритм 3» и «Алгоритм 4» (algo_label), внутри расчёта — индексы 2 и 3.
-FORM62_ALGORITHMS = (2, 3)
+# Вариант расчёта, по которому печатается форма 6.2.
+FORM62_ALGORITHMS = (PRIMARY_ALGORITHM,)
 
 # Категории критических элементов в порядке формы 6.2:
 # (ключ расчёта, слово в подписи, обозначение в форме).
@@ -500,7 +497,7 @@ EMPTY = '—'
 
 
 def _usable(result) -> bool:
-    """Рассчитана ли методика: у неудачного расчёта заполнено поле error."""
+    """Выполнен ли расчёт: у неудачного результата заполнено поле error."""
     return result is not None and not result.error
 
 
@@ -535,7 +532,7 @@ def _category_elements(result) -> Dict[str, ElementResult]:
 
     Это элемент с наименьшим ресурсом (при равенстве — тот, чьё имя идёт
     раньше: тот же порядок, что у слабого звена в расчёте). Минимум по этим
-    элементам равен ресурсу ГРП: в расчёт методики входят только критические
+    элементам равен ресурсу ГРП: в расчёт входят только критические
     элементы, и каждый попадает ровно в одну категорию.
     """
     chosen: Dict[str, ElementResult] = {}
@@ -601,7 +598,7 @@ def _weak_value(result, chosen: Dict[str, ElementResult]) -> str:
         return EMPTY
     key = getattr(result, 'weak_element_key', None)
     if key not in FORM62_KEYS:
-        # Категорию определяем сами: у методики слабое звено может быть не
+        # Категорию определяем сами: слабое звено может быть не
         # записано (например, результат собран вне расчёта).
         key = _governing(chosen).critical_key
     for category, word, _abbr in FORM62_CATEGORIES:
@@ -612,14 +609,14 @@ def _weak_value(result, chosen: Dict[str, ElementResult]) -> str:
 
 def form62_rows(result, params: AlgorithmParams = None,
                 today=None) -> List[List[str]]:
-    """Строки формы 6.2 по результату одной методики.
+    """Строки формы 6.2 по результату расчёта.
 
     Двадцать три строки — как в форме паспорта: базовые ресурсы, коэффициенты
     технического состояния, общие поправки, итоговые ресурсы, слабое звено,
     остаточный ресурс ГРП и срок следующего диагностирования. Шапку добавляет
     таблица отчёта.
 
-    Если методика не рассчитана, строки остаются, а значения пусты: форма не
+    Если расчёт не выполнен, строки остаются, а значения пусты: форма не
     должна пропадать из документа — причину печатает отчёт отдельной строкой.
     """
     params = params or AlgorithmParams()
@@ -698,9 +695,9 @@ def generate_grp_docx(db, grp_id: int, grp_name: str, filename: str = None,
                       params: AlgorithmParams = None) -> str:
     """Сформировать Word-отчёт по конкретному ГРП.
 
-    params — весовые коэффициенты алгоритмов. Если не переданы, берутся
-    рекомендуемые значения методики (AlgorithmParams по умолчанию).
-    Вызывающий код должен передавать те же параметры, что и в окно расчётов,
+    params — весовые коэффициенты. Если не переданы, берутся
+    рекомендуемые значения (AlgorithmParams по умолчанию).
+    Вызывающий код должен передавать те же параметры, что и в окно расчёта,
     иначе отчёт разойдётся с тем, что пользователь видел на экране.
 
     Возвращает путь к сохранённому файлу .docx.
@@ -740,23 +737,18 @@ def generate_grp_docx(db, grp_id: int, grp_name: str, filename: str = None,
 
     # --- 2. Форма 6.2 ------------------------------------------------------
     _section_title(doc, '2 РЕЗУЛЬТАТЫ РАСЧЁТА ОСТАТОЧНОГО РЕСУРСА')
-    _body(doc, 'Результаты расчёта приведены по форме 6.2 для двух методик — '
-               f'{algo_label(FORM62_ALGORITHMS[0])} и '
-               f'{algo_label(FORM62_ALGORITHMS[1])}. Остаточный ресурс ГРП '
-               'определён по слабому звену — минимальному ресурсу среди '
+    _body(doc, 'Результаты расчёта приведены по форме 6.2. Остаточный ресурс '
+               'ГРП определён по слабому звену — минимальному ресурсу среди '
                'критических элементов.', space_after=6)
 
     for index, number in enumerate(FORM62_ALGORITHMS, start=1):
         result = results.get(number)
-        doc.add_heading(f'2.{index} {algo_label(number)} — '
-                        f'{ALGORITHM_TITLES.get(number, "")}', level=2)
+        doc.add_heading(f'2.{index} Результаты расчёта', level=2)
         if not _usable(result):
-            _note(doc, 'Расчёт по этой методике не выполнен: '
-                       f'{result.error if result else "методика не рассчитана"}.',
+            _note(doc, 'Расчёт не выполнен: '
+                       f'{result.error if result else "расчёт не выполнен"}.',
                   color=RED)
-        _table_caption(doc, 1 + index,
-                       f'Результаты расчёта остаточного ресурса '
-                       f'({algo_label(number)})')
+        _table_caption(doc, 1 + index, 'Результаты расчёта остаточного ресурса')
         _build_table(doc, list(FORM62_HEADERS),
                      form62_rows(result, params, generated_at),
                      widths=[5.5, 2.6, 2.0, 1.4, 5.0],

@@ -1,11 +1,13 @@
 """Ремонтный журнал: графы таблицы, поля формы и остаточный ресурс после ремонта.
 
-Одно описание на трёх потребителей сразу — графы таблицы «Замены (ремонт)»,
-поля формы записи и чтение строки выборки из базы. Порядок граф задан
-заказчиком и повторяет бумажный ремонтный журнал: сначала номер записи и дата
-ремонта, потом место работы (номер по схеме) и что именно заменено, причина,
-наработка до ремонта, остаточный ресурс после ремонта, документ-основание,
-ответственный, вид работ и примечание.
+Одно описание на трёх потребителей сразу — графы таблицы «Ремонтный журнал»,
+поля записи и чтение строки выборки из базы. Порядок граф задан заказчиком:
+сначала номер записи, дата ремонта и оборудование, потом место работы (номер
+по схеме) и что именно заменено, причина, отметка о влиянии на срок службы,
+документ-основание, ответственный, вид работ и примечание.
+
+Наработка до ремонта и остаточный ресурс после него по-прежнему хранятся в
+записи (прежние индексы колонок менять нельзя), но в журнале не показываются.
 
 Записи журнала бывают двух видов. Запись из «Лида.xlsx» знает только дату,
 обозначение, тип оборудования, модель, изготовителя, вид работ, причину и
@@ -30,12 +32,12 @@ _ISO_DATE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})')
 # Графы таблицы журнала: (ключ, подпись, ширина). Первой графой идёт «№» —
 # номер строки в списке, он нигде не хранится: это место записи в журнале.
 TABLE_COLUMNS = (
-    ('replace_date', 'Дата замены/ремонта', 105),
+    ('replace_date', 'Дата ремонта', 105),
+    ('equipment', 'Оборудование', 180),
     ('scheme_number', 'Номер по схеме', 100),
-    ('part', 'Запчасть в этом оборудовании', 200),
-    ('reason', 'Причина замены/ремонта', 180),
-    ('hours_before', 'Наработка до замены/ремонта', 120),
-    ('residual_after', 'Остаточный ресурс после ремонта, лет', 130),
+    ('part', 'Запчасть', 200),
+    ('reason', 'Причина ремонта', 180),
+    ('life_effect', 'Влияет на срок службы', 150),
     ('document', 'Документ-основание', 140),
     ('supervisor', 'ФИО ответственного', 130),
     ('work_type', 'Вид работ', 120),
@@ -47,8 +49,9 @@ TABLE_COLUMNS = (
 # индексы.
 EXTRA_COLUMNS = ('hours_before', 'residual_after', 'document', 'note')
 
-# Поля формы записи: (ключ, подпись, подсказка). Прежние поля («Лида.xlsx»)
-# форма показывает как и раньше, здесь описаны только новые графы.
+# Поля записи, у которых есть колонка в базе: (ключ, подпись, подсказка).
+# Наработка и остаточный ресурс хранятся, но в журнале и в форме не показы-
+# ваются: список нужен, чтобы правка записи не стирала прежние значения.
 FORM_FIELDS = (
     ('hours_before', 'Наработка до замены/ремонта',
      'наработка оборудования к дате замены, в часах'),
@@ -110,8 +113,13 @@ def parse_residual(text) -> str:
     слова «не нормируется» (ресурс документацией не назначен), либо пусто.
     Всё прочее — DurationError: «5 лет, продлён» в графе неотличимо от описки.
     """
+    value = str(text or '').strip()
+    if not value:
+        return ''
+    if equipment_card.is_not_normed(value):
+        return 'не нормируется'
     try:
-        return equipment_card.parse_life(text)
+        return equipment_card.parse_life(value)
     except DurationError:
         raise DurationError(
             'Остаточный ресурс после ремонта — число лет (например, «5») '
@@ -134,8 +142,10 @@ def residual_after(effect: str, norm_years: float = None,
     if effect == 'part' and norm_years:
         return years_to_text(norm_years)
     if effect == 'equipment':
-        life = equipment_card.norm_life(assigned_life)
-        return '' if equipment_card.is_not_normed(life) else life
+        life = str(assigned_life or '').strip()
+        if not life or equipment_card.is_not_normed(life):
+            return ''
+        return equipment_card.norm_life(life)
     return ''
 
 
@@ -171,9 +181,10 @@ def part_cell(source, columns: Sequence[str] = DETAILED_COLUMNS) -> str:
 def table_cells(source, columns: Sequence[str] = DETAILED_COLUMNS) -> list:
     """Значения граф журнала в порядке TABLE_COLUMNS (без ведущей «№»).
 
-    Графа «Запчасть» собирается из названия и обозначения, дата приводится к
-    виду «ДД.ММ.ГГГГ»; остальные показываются как записаны. Незаполненная
-    графа — прочерк, а не пустая клетка.
+    Графа «Запчасть» собирается из названия и обозначения, «Оборудование» —
+    из привязанной единицы (или из модели старой записи), «Влияет на срок
+    службы» — из effect замены; дата приводится к виду «ДД.ММ.ГГГГ».
+    Остальные показываются как записаны. Незаполненная графа — прочерк.
     """
     shown = {}
     for key, _label, _width in TABLE_COLUMNS:
@@ -181,6 +192,12 @@ def table_cells(source, columns: Sequence[str] = DETAILED_COLUMNS) -> list:
             shown[key] = part_cell(source, columns)
         elif key == 'replace_date':
             shown[key] = date_text(value(source, key, columns))
+        elif key == 'equipment':
+            shown[key] = (value(source, 'equipment_name', columns)
+                          or value(source, 'model', columns))
+        elif key == 'life_effect':
+            effect = value(source, 'effect', columns)
+            shown[key] = 'Да' if effect in ('part', 'equipment') else ''
         else:
             shown[key] = value(source, key, columns)
     return [shown[key] or EMPTY for key, _label, _width in TABLE_COLUMNS]

@@ -1,4 +1,4 @@
-"""Окно «Алгоритмы» — расчёт остаточного ресурса ГРП по методике.
+"""Окно расчёта остаточного ресурса ГРП.
 
 Окно не показывает «магическое» число: рядом с результатом всегда видно,
 из каких данных он получен, какая формула применена и какие данные отсутствовали
@@ -7,10 +7,9 @@
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from core.config import FULL_CHECK_TERM
 from core import diagnostic_log
 from core.lifetimes import expiry_date
-from core.timefmt import years_to_text
+from core.timefmt import month_year_text, years_to_text
 from ui.window_utils import fit_window
 from ui.widgets_calc import (
     ACCENT,
@@ -40,15 +39,11 @@ from ui.widgets_calc import (
     table,
 )
 from logic.algorithms import (
-    ALGORITHM_SHORT,
-    ALGORITHM_TITLES,
     DAMAGE_MARKERS,
-    DEADLINE_ALGORITHMS,
     FAILURE_MARKERS,
     POOR_REPAIR_MARKERS,
     PRIMARY_ALGORITHM,
     AlgorithmParams,
-    algo_label,
     calculate_all_algorithms,
     classify_critical,
     critical_short_title,
@@ -57,23 +52,13 @@ from logic.algorithms import (
     weak_link_elements,
 )
 
-# Ширина ленты методик. Плитка должна вмещать «Алгоритм N», короткое имя и
-# остаток в одну строку каждое, иначе лента растёт в высоту и методики
-# начинают уезжать за нижний край окна.
-RAIL_W = 244
-
 # Предел горизонта на ползунке «Срок замены»: пять лет — норма заменяемых
 # запчастей, дальше смотреть бессмысленно, там всё равно всё просрочено.
 HORIZON_MAX = 5.0
 # Ползунок щёлкает по месяцам: подписанный срок всегда получается ровным
 # («2 года 5 мес»), а не «2 года 5 мес 2 дн» из-за дробного шага мыши.
 HORIZON_SNAP = 1.0 / 12.0
-CONSERVATIVE_NOTE = (
-    f'Сроки по {algo_label(DEADLINE_ALGORITHMS[0])} и {algo_label(DEADLINE_ALGORITHMS[1])} '
-    'показываются раздельно: сводить их в одну величину '
-    'нельзя — они считают разные величины (по заменяемым запчастям и по '
-    'календарному сроку оборудования), поэтому расхождение между ними ожидаемо.'
-)
+SHOW_CALC_DETAILS = False
 
 def _btn(parent, text, command, color=ACCENT, font_size=10, padx=14):
     """Плоская кнопка с подсветкой при наведении."""
@@ -104,7 +89,7 @@ def _darken(hex_color, factor=0.85):
 
 
 def _part_residual(part):
-    """Остаток заменяемой запчасти: заданный методикой, иначе норма минус возраст."""
+    """Остаток заменяемой запчасти: заданный остаток, иначе норма минус возраст."""
     if not part:
         return None
     z = part.get('z_base')
@@ -144,7 +129,7 @@ def _horizon_text(value):
 
 
 def _counted_parts(element):
-    """Запчасти элемента, которые методика действительно учитывает (норма 5 лет)."""
+    """Запчасти элемента, которые участвуют в расчёте (норма 5 лет)."""
     return [d for d in (element.details or []) if _is_counted_part(d)]
 
 
@@ -186,7 +171,7 @@ def _tree_hier(parent, columns, widths, height=8):
 
 
 def _is_counted_part(detail):
-    """Запчасть входит в методику: норма ровно 5 лет."""
+    """Запчасть участвует в расчёте: норма ровно 5 лет."""
     if not detail:
         return False
     norm = detail.get('norm', detail.get('norm_years'))
@@ -221,21 +206,15 @@ def _canvas_round_rect(canvas, x1, y1, x2, y2, radius, **kwargs):
     return canvas.create_polygon(points, smooth=True, splinesteps=16, **kwargs)
 
 
-# Норма заменяемой запчасти, которую методика действительно учитывает. Запчасти
+# Норма заменяемой запчасти, которая участвует в расчёте. Запчасти
 # с другой нормой в расчёт не попадают, поэтому и в списки на замену их
 # показывать нельзя — иначе список будет врать про сроки.
 PART_NORM_YEARS = 5.0
 # «Скоро нужно менять»: остаток меньше года. Плюс всегда показывается
 # слабое звено, даже если оно дальше года — иначе на календарной шкале
-# (Алгоритм 4, где остаток измеряется годами до полной проверки) список был
+# (где остаток измеряется годами до полной проверки) список был
 # бы пустым и выглядел бы как ошибка.
 SOON_HORIZON = 1.0
-
-CONSERVATIVE_SCALE = (
-    'Это срок до полной проверки оборудования (норма элемента '
-    f'{num(FULL_CHECK_TERM, 0)} лет), а не срок службы запчасти: поэтому '
-    'здесь он и больше 5 лет.'
-)
 
 HORIZON_LEVELS = {
     'none': (GOOD, 'ничего не просрочено'),
@@ -423,7 +402,7 @@ class HorizonSlider(tk.Frame):
 
 
 class AlgorithmsWindow:
-    """Расчёт и разбор остаточного ресурса ГРП по всем алгоритмам.
+    """Расчёт и разбор остаточного ресурса ГРП.
 
     Строится либо в отдельном окне (`container` не задан), либо прямо в экране
     главного окна — так расчёт открывается из меню, как и остальные разделы.
@@ -439,7 +418,7 @@ class AlgorithmsWindow:
         self.grp_name = grp_name or f'ГРП №{grp_id}'
         self.equipment_data = equipment_data or []
         self._on_close = on_close
-        # Коэффициенты методики фиксированы значениями по умолчанию: в окне
+        # Коэффициенты фиксированы значениями по умолчанию: в окне
         # нет полей для их ручной правки.
         self.params = AlgorithmParams()
         self.results = {}
@@ -504,11 +483,8 @@ class AlgorithmsWindow:
         self.notebook = ttk.Notebook(self.window, style='Calc.TNotebook')
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=14, pady=(12, 14))
 
-        # Методики переключаются вертикальной лентой слева, а не вкладками
-        # ноутбука: их пять, они равноправны и должны быть видны одновременно,
-        # чтобы можно было сравнивать остаток не переключаясь туда-сюда.
         self.tab_algorithms = tk.Frame(self.notebook, bg=BG)
-        self.notebook.add(self.tab_algorithms, text='  Алгоритмы  ')
+        self.notebook.add(self.tab_algorithms, text='  Расчёт  ')
 
         self.tab_horizon = tk.Frame(self.notebook, bg=BG)
         self.notebook.add(self.tab_horizon, text='  Срок замены  ')
@@ -538,52 +514,26 @@ class AlgorithmsWindow:
              color='success').pack(side=tk.RIGHT, padx=(8, 0))
         _btn(right, 'Закрыть', self._close_requested, color='muted').pack(side=tk.RIGHT)
 
-    def _algo_choices(self):
-        """Подписи методик для выпадающих списков: пять штук, номера 1-5."""
-        return [f'{algo_label(i)} · {ALGORITHM_TITLES[i]}' for i in range(5)]
-
-    # ------------------------------------------------- Вертикальные вкладки
-
     def _build_algorithms_tab(self):
-        """Лента методик слева и панель выбранной методики справа."""
+        """Панель расчёта без выбора варианта расчёта."""
         wrap = tk.Frame(self.tab_algorithms, bg=BG)
         wrap.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
 
         self.algo_values, self.algo_metas, self.algo_notes = {}, {}, {}
         self.algo_trees, self.algo_recommends = {}, {}
         self.soon_trees, self.soon_counts = {}, {}
-        self.algo_panes, self.algo_tabs = [], []
-        # Панели методик собираются при первом показе: пять панелей с
-        # таблицами раскладываются около секунды, и экран открывался с
-        # заметным зависанием. Лента, значения и расчёт готовы сразу.
+        self.algo_detail_cards = {}
+        self.algo_panes = {}
         self._built_panes = set()
-        self._selected_algorithm = PRIMARY_ALGORITHM
         self._payload = []
         self._coefficients_now = {}
 
-        # Лента методик. Плитки компактные и не переносятся: пять методик
-        # должны помещаться в ленту целиком при любой высоте окна, иначе
-        # последняя методика просто уезжает за нижний край и её не видно.
-        rail = tk.Frame(wrap, bg=BG, width=RAIL_W)
-        rail.pack(side=tk.LEFT, fill=tk.Y)
-        rail.pack_propagate(False)
-        for number in range(5):
-            self.algo_tabs.append(self._build_vertical_tab(rail, number))
-
-        holder = tk.Frame(wrap, bg=BG)
-        holder.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 0))
-        for _number in range(5):
-            self.algo_panes.append(Pane(holder, pady=(0, 14)))
+        self.algo_panes[PRIMARY_ALGORITHM] = Pane(wrap, pady=(0, 14))
         self._build_pane(PRIMARY_ALGORITHM)
-        self._select_algorithm(PRIMARY_ALGORITHM)
+        self.algo_panes[PRIMARY_ALGORITHM].pack(fill=tk.BOTH, expand=True)
 
     def _build_pane(self, number):
-        """Собрать панель методики при первом показе.
-
-        Остальные панели остаются пустыми, пока пользователь не перейдёт на
-        них: строить и раскладывать пять панелей заранее — это секунда
-        ожидания при каждом открытии расчёта.
-        """
+        """Собрать панель расчёта при первом показе."""
         if number in self._built_panes:
             return
         self._build_algorithm_pane(self.algo_panes[number], number)
@@ -591,94 +541,8 @@ class AlgorithmsWindow:
         if self.results:
             self._render_algorithm_pane(number)
 
-    def _build_vertical_tab(self, parent, number):
-        """Плитка методики в ленте: номер, короткое имя и остаток."""
-        outer = tk.Frame(parent, bg=BG)
-        outer.pack(fill=tk.X, pady=(0, 5))
-
-        active = tk.Frame(outer, bg=BG, width=4)
-        active.pack(side=tk.LEFT, fill=tk.Y)
-
-        tile = tk.Frame(outer, bg=CARD, highlightbackground=LINE,
-                        highlightthickness=1, bd=0, cursor='hand2')
-        tile.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4, 0))
-
-        top = tk.Frame(tile, bg=CARD, cursor='hand2')
-        top.pack(fill=tk.X, padx=12, pady=(8, 0))
-        number_label = tk.Label(top, text=algo_label(number), bg=CARD, fg=ACCENT,
-                                font=('Segoe UI', 11, 'bold'), cursor='hand2')
-        number_label.pack(side=tk.LEFT)
-        badge = tk.Label(top, text='—', bg=CARD, fg=SUB,
-                         font=F_TABLE_B, cursor='hand2')
-        badge.pack(side=tk.RIGHT)
-
-        # Короткое имя методики: длинное не помещается в плитку в одну строку,
-        # а перенос съедал бы высоту, которой ленте и так не хватает.
-        title = tk.Label(tile, text=ALGORITHM_SHORT[number], bg=CARD, fg=SUB,
-                         font=F_BODY, anchor=tk.W, justify=tk.LEFT,
-                         cursor='hand2')
-        title.pack(fill=tk.X, padx=12, pady=(1, 8))
-
-        widgets = (outer, active, tile, top, number_label, badge, title)
-        for widget in widgets:
-            widget.bind('<Button-1>',
-                        lambda _e, n=number: self._select_algorithm(n))
-            widget.bind('<Enter>', lambda _e, n=number: self._hover_tab(n, True))
-            widget.bind('<Leave>', lambda _e, n=number: self._hover_tab(n, False))
-        return {'outer': outer, 'active': active, 'card': tile, 'head': top,
-                'number': number_label, 'badge': badge, 'title': title}
-
-    def _hover_tab(self, number, active):
-        """Подсветка плитки под курсором, если она не выбрана."""
-        if number == self._selected_algorithm:
-            return
-        self.algo_tabs[number]['card'].config(bg='#eaf0fd' if active else CARD)
-
-    def _select_algorithm(self, number):
-        """Показывает панель методики и перекрашивает ленту."""
-        self._selected_algorithm = number
-        self._build_pane(number)
-        for pane in self.algo_panes:
-            pane.pack_forget()
-        self.algo_panes[number].pack(fill=tk.BOTH, expand=True)
-        self.algo_panes[number].to_top()
-        self._paint_algo_tabs()
-
-    def _update_algo_badge(self, number):
-        """Остаток методики в ленте.
-
-        Лента показывает все пять методик сразу, поэтому её значение
-        обновляется, даже если панель методики ещё не открывали и не собирали.
-        """
-        badge = self.algo_tabs[number]['badge']
-        result = self.results.get(number) if self.results else None
-        if result is None:
-            badge.config(text='—', fg=SUB)
-        elif result.error:
-            badge.config(text='ошибка', fg=BAD)
-        else:
-            badge.config(text=years_to_text(result.result),
-                         fg=self._color(result.result))
-
-    def _paint_algo_tabs(self):
-        """Активная методика — белой плиткой с полосой, остальные приглушены."""
-        for number, tab in enumerate(self.algo_tabs):
-            selected = number == self._selected_algorithm
-            tile, active = tab['card'], tab['active']
-            bg = CARD if selected else '#f1f4f9'
-            tile.config(bg=bg,
-                        highlightbackground=ACCENT if selected else LINE)
-            active.config(bg=ACCENT if selected else BG)
-            tab['head'].config(bg=bg)
-            tab['badge'].config(bg=bg)
-            tab['number'].config(
-                bg=bg,
-                fg=ACCENT if selected else SUB,
-                font=('Segoe UI', 11, 'bold') if selected else ('Segoe UI', 11))
-            tab['title'].config(bg=bg, fg=TEXT if selected else SUB)
-
     def _build_algorithm_pane(self, tab, number):
-        """Панель одной методики: остаток, список замен и разбор расчёта."""
+        """Панель расчёта: остаток, список замен и разбор."""
         body = tab.body
 
         top = card(body)
@@ -686,8 +550,7 @@ class AlgorithmsWindow:
         head_row(top).pack_forget()
         caption = tk.Frame(top, bg=CARD)
         caption.pack(fill=tk.X, padx=18, pady=(12, 0))
-        card_title(caption, f'{algo_label(number)} · {ALGORITHM_TITLES[number]}').pack(
-            side=tk.LEFT)
+        card_title(caption, 'Остаточный ресурс').pack(side=tk.LEFT)
 
         row = tk.Frame(top, bg=CARD)
         row.pack(fill=tk.X, padx=18, pady=(4, 14))
@@ -707,7 +570,9 @@ class AlgorithmsWindow:
         self.algo_notes[number].pack(anchor=tk.W, pady=(6, 0))
 
         self._build_soon_card(body, number)
-        self._build_elements_card(body, number)
+        self.algo_detail_cards[number] = self._build_elements_card(body, number)
+        if not SHOW_CALC_DETAILS:
+            self.algo_detail_cards[number].pack_forget()
 
     # ------------------------------------------------- Скоро нужно менять
 
@@ -748,8 +613,8 @@ class AlgorithmsWindow:
             fit_table(tree, 0)
             return
         # В списке — всё, что истекает в пределах горизонта, и слабое звено
-        # целиком (минимум со всем, что совпало с ним по дате): на календарной
-        # методике ресурс измеряется годами до полной проверки, и без минимума
+        # целиком (минимум со всем, что совпало с ним по дате): ресурс
+        # измеряется годами до полной проверки, и без минимума
         # список был бы пустым и выглядел бы как ошибка расчёта.
         weak = weak_link_elements(used)
         due = [e for e in used if e.z_element <= SOON_HORIZON or e in weak]
@@ -813,11 +678,12 @@ class AlgorithmsWindow:
             self.algo_trees[number].tag_configure(tag, background=color)
         self.algo_recommends[number] = tk.Label(
             box, text='', bg=CARD, fg=ACCENT, font=('Segoe UI', 11, 'bold'),
-justify=tk.LEFT, wraplength=1400)
+            justify=tk.LEFT, wraplength=1400)
         self.algo_recommends[number].pack(anchor=tk.W, padx=18, pady=(10, 14))
+        return box
 
     def _render_algorithm_pane(self, number):
-        """Заполняет панель методики по свежему результату расчёта."""
+        """Заполняет панель расчёта по свежему результату."""
         result = self.results.get(number)
         value_label = self.algo_values[number]
         meta_label = self.algo_metas[number]
@@ -829,10 +695,9 @@ justify=tk.LEFT, wraplength=1400)
 
         if result is None:
             value_label.config(text='—', fg=BAD)
-            meta_label.config(text='методика не рассчитана')
+            meta_label.config(text='расчёт не выполнен')
             note_label.config(text='')
             recommend.config(text='')
-            self._update_algo_badge(number)
             fit_table(tree, 0)
             self._render_soon_card(number)
             return
@@ -842,24 +707,20 @@ justify=tk.LEFT, wraplength=1400)
             meta_label.config(text=result.error)
             note_label.config(text='')
             recommend.config(text='')
-            self._update_algo_badge(number)
             fit_table(tree, 0)
             self._render_soon_card(number)
             return
 
         value_label.config(text=years_to_text(result.result),
                            fg=self._color(result.result))
-        meta_label.config(text=f'{self._rating(result.result)}\n'
-                               f'T диагн. = {years_to_text(result.next_diagnosis)}\n'
-                               f'элементов в расчёте: {len(result.used_elements)} '
-                               f'из {len(result.elements)}')
-        self._update_algo_badge(number)
+        diagnosis_date = month_year_text(expiry_date(result.next_diagnosis))
+        meta_label.config(
+            text=f'{self._rating(result.result)}\n'
+                 f'Следующее диагностирование: '
+                 f'{years_to_text(result.next_diagnosis)} ({diagnosis_date})')
 
         skipped = [e for e in result.elements if not e.used]
         note = ''
-        if number in (3, 4):
-            note = CONSERVATIVE_NOTE + '  '
-        note += (CONSERVATIVE_SCALE if number == 4 else '')
         if skipped:
             note += (f'не вошло в расчёт: {len(skipped)} '
                      f'({skipped[0].skip_reason})')
@@ -903,13 +764,6 @@ justify=tk.LEFT, wraplength=1400)
 
         head = head_row(top, padx=18)
         card_title(head, 'Что нужно заменить').pack(side=tk.LEFT)
-        chooser = ttk.Combobox(head, state='readonly', width=48,
-                               values=self._algo_choices(),
-                               font=F_BODY, style='Calc.TCombobox')
-        chooser.current(PRIMARY_ALGORITHM)
-        chooser.bind('<<ComboboxSelected>>', self._on_horizon_algorithm)
-        chooser.pack(side=tk.RIGHT)
-        self._combo_horizon_algo = chooser
 
         slider_row = tk.Frame(top, bg=CARD)
         slider_row.pack(fill=tk.X, padx=18, pady=(10, 0))
@@ -931,33 +785,22 @@ justify=tk.LEFT, wraplength=1400)
         box.pack(fill=tk.X, pady=(12, 0))
         self.tree_horizon = _tree_hier(
             box,
-            columns=('Тип', 'Норма', 'Возраст', 'Осталось', 'Истекает'),
-            widths={'Тип': 150, 'Норма': 90, 'Возраст': 100, 'Осталось': 130,
-                    'Истекает': 115},
+            columns=('Норма', 'Возраст', 'Осталось', 'Истекает'),
+            widths={'Норма': 110, 'Возраст': 110, 'Осталось': 140,
+                    'Истекает': 130},
             height=12,
         )
         for tag, color in (('warn', TINT_WARN), ('bad', TINT_BAD),
                            ('part', TINT_PART)):
             self.tree_horizon.tag_configure(tag, background=color)
 
-    def _on_horizon_algorithm(self, _event=None):
-        index = self._combo_horizon_algo.current()
-        if index < 0:
-            return
-        self.render_horizon()
-
     def _on_horizon_changed(self, _value=None):
         self.render_horizon()
 
-    def _horizon_number(self) -> int:
-        index = self._combo_horizon_algo.current()
-        return index if index >= 0 else PRIMARY_ALGORITHM
-
     def render_horizon(self):
-        """Перерисовывает список замен под текущий горизонт и методику."""
-        number = self._horizon_number()
+        """Перерисовывает список замен под текущий горизонт."""
         horizon = float(self.horizon_slider.get())
-        result = self.results.get(number)
+        result = self.results.get(PRIMARY_ALGORITHM)
         tree = self.tree_horizon
         tree.delete(*tree.get_children())
 
@@ -967,7 +810,7 @@ justify=tk.LEFT, wraplength=1400)
 
         if result is None or result.error:
             self.horizon_count.config(
-                text=result.error if result else 'методика не рассчитана', fg=BAD)
+                text=result.error if result else 'расчёт не выполнен', fg=BAD)
             self.horizon_slider.set_level('none')
             fit_table(tree, 0)
             return
@@ -1000,8 +843,6 @@ justify=tk.LEFT, wraplength=1400)
             parent = tree.insert(
                 '', tk.END, open=True, tags=(tag,) if tag else (), text=(
                     element.name[:80]), values=(
-                    critical_title(element.critical_key)
-                    if element.critical_key else '—',
                     years_to_text(element.norm),
                     years_to_text(element.age),
                     years_to_text(element.z_element),
@@ -1012,7 +853,7 @@ justify=tk.LEFT, wraplength=1400)
                 tree.insert(
                     parent, tk.END, tags=('part',),
                     text='    заменяемых запчастей к этому сроку не истекает',
-                    values=('—', '—', '—', '—', ''))
+                    values=('—', '—', '—', ''))
                 rows += 1
                 continue
             for part in due_parts:
@@ -1021,7 +862,6 @@ justify=tk.LEFT, wraplength=1400)
                 tree.insert(
                     parent, tk.END, tags=(ptag,), text=(
                         f'    {part.get("name", "запчасть")}'), values=(
-                        'запчасть',
                         years_to_text(part.get('norm')),
                         years_to_text(part.get('age')),
                         years_to_text(left),
@@ -1032,16 +872,19 @@ justify=tk.LEFT, wraplength=1400)
 
         total = len(result.used_elements)
         due_count = len(groups)
+        part_word = ('запчасть' if shown_parts == 1 else
+                     'запчасти' if 2 <= shown_parts % 10 <= 4
+                     and not 12 <= shown_parts % 100 <= 14 else 'запчастей')
         if not groups:
             self.horizon_slider.set_level('none')
-            text = (f'к {_horizon_text(horizon)} не истекает ни оборудование, '
-                    f'ни запчасти: ближайший срок — '
+            text = (f'к {_horizon_text(horizon)}: запчастей к замене нет; '
+                    f'ближайший срок — '
                     f'{years_to_text(nearest) if nearest is not None else "—"}')
             color = GOOD
         else:
             self.horizon_slider.set_level('all' if due_count >= total else 'some')
-            text = (f'к {_horizon_text(horizon)}: {due_count} из {total} '
-                    f'ед. оборудования, {shown_parts} запчастей к замене')
+            text = (f'к {_horizon_text(horizon)}: '
+                    f'{shown_parts} {part_word} к замене')
             color = BAD if due_count >= total else WARN
         self.horizon_count.config(text=text, fg=color)
         # Высота таблицы по числу строк: вкладка прокручивается целиком, и
@@ -1051,7 +894,7 @@ justify=tk.LEFT, wraplength=1400)
     # ------------------------------------------------------------- Расчёт
 
     def calculate_and_display(self):
-        """Собирает данные из БД, считает все алгоритмы и обновляет вкладки."""
+        """Собирает данные из БД, считает ресурс и обновляет вкладки."""
         try:
             coefficients = self._coefficients()
             payload, self.warnings = self._collect_input(coefficients)
@@ -1067,12 +910,8 @@ justify=tk.LEFT, wraplength=1400)
             return
 
         self._audit_results()
-        for number in range(5):
-            # Лента показывает итог всех методик, а заполняются только уже
-            # открытые панели: остальные соберутся и заполнятся при переходе.
-            self._update_algo_badge(number)
-            if number in self._built_panes:
-                self._render_algorithm_pane(number)
+        if PRIMARY_ALGORITHM in self._built_panes:
+            self._render_algorithm_pane(PRIMARY_ALGORITHM)
         self.render_horizon()
         self._update_header()
 
@@ -1127,8 +966,8 @@ justify=tk.LEFT, wraplength=1400)
                 'иначе используется упрощённый календарный вариант.')
         if not coefficients:
             warnings.append(
-                f'Журнал технической диагностики пуст: в {algo_label(1)} общий '
-                'коэффициент Kобщ = 1, оценка получается завышенной.')
+                'Журнал технической диагностики пуст: общий коэффициент '
+                'Kобщ = 1, оценка получается завышенной.')
         counted = [e for e in payload if e.get('state_params')]
         if not checks:
             warnings.append(
@@ -1335,8 +1174,7 @@ justify=tk.LEFT, wraplength=1400)
                 f'Ресурс исчерпан поправками у элементов: {", ".join(exhausted)}.')
         if skipped:
             self.warnings.append(
-                f'Не вошли в расчёт как некритические: {len(skipped)} элементов '
-                f'(учитываются только в {algo_label(0)} и {algo_label(1)}).')
+                f'Не вошли в расчёт как некритические: {len(skipped)} элементов.')
 
     # ---------------------------------------------------------- Рендеринг
 
@@ -1345,14 +1183,14 @@ justify=tk.LEFT, wraplength=1400)
 
     def _rating(self, value):
         if value <= 0:
-            return 'РЕСУРС ИСЧЕРПАН'
+            return 'Состояние: ресурс исчерпан'
         if value < 1:
-            return 'КРИТИЧЕСКИЙ · менее 1 года'
+            return 'Состояние: критическое · менее 1 года'
         if value < 3:
-            return 'НИЗКИЙ · 1-3 года'
+            return 'Состояние: низкое · 1–3 года'
         if value < 5:
-            return 'СРЕДНИЙ · 3-5 лет'
-        return 'ВЫСОКИЙ · более 5 лет'
+            return 'Состояние: среднее · 3–5 лет'
+        return 'Состояние: высокое · более 5 лет'
 
     def _color(self, value):
         if value <= 0:
@@ -1366,9 +1204,5 @@ justify=tk.LEFT, wraplength=1400)
         return GOOD
 
     def _update_header(self):
-        result = self._result(PRIMARY_ALGORITHM)
-        used = len(result.used_elements) if result else 0
-        self.header_sub.config(
-            text=f'{self.grp_name}  ·  элементов в расчёте: {used}'
-                 f'  ·  методика: {algo_label(PRIMARY_ALGORITHM)}')
+        self.header_sub.config(text=self.grp_name)
 

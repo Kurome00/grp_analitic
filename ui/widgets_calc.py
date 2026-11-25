@@ -1,12 +1,12 @@
 """Оформление окон расчёта: приватная тема ttk, карточки, таблицы, прокрутка.
 
-Здесь собраны виджеты, из которых строится окно «Алгоритмы»:
+Здесь собраны виджеты, из которых строится окно расчёта:
 
 * `calc_theme` / `restore_theme` — своя тема clam, чтобы таблицы можно было
   покрасить в цвета приложения. Тема ttk в интерпретаторе общая для всех
   окон, поэтому тему, которая была до окна расчёта, нужно вернуть при выходе.
 * `Pane` — колонка карточек с вертикальной прокруткой: содержимое вкладки
-  «Алгоритмы» выше окна, и без прокрутки нижние таблицы просто не видны.
+  «Расчёт» выше окна, и без прокрутки нижние таблицы просто не видны.
 * `table` — таблица с обеими полосами прокрутки и пересчётом ширин граф: графы
   не должны ни обрезаться справа, ни болтаться пустым местом слева.
 """
@@ -263,6 +263,93 @@ class Pane(tk.Frame):
 
 # -------------------------------------------------------------------- таблица
 
+def attach_table_filter(tree, entry):
+    """Фильтр строк по подстроке во всех графах, включая дерево."""
+    original_insert = tree.insert
+    original_delete = tree.delete
+    original_children = tree.get_children
+    rows = {}
+    order = [0]
+
+    def position(parent, key):
+        try:
+            return original_children(parent).index(key)
+        except ValueError:
+            return 0
+
+    def insert(parent, index, iid=None, **kwargs):
+        key = original_insert(parent, index, iid=iid, **kwargs)
+        order[0] += 1
+        rows[key] = {
+            'parent': parent,
+            'index': position(parent, key),
+            'order': order[0],
+            'text': kwargs.get('text', ''),
+            'values': kwargs.get('values', ()),
+            'tags': kwargs.get('tags', ()),
+            'open': kwargs.get('open', False),
+        }
+        if entry.get().strip():
+            tree.after_idle(apply)
+        return key
+
+    def forget(key):
+        rows.pop(key, None)
+        for child, row in list(rows.items()):
+            if row['parent'] == key:
+                forget(child)
+
+    def delete(*items):
+        visible = set(original_children(''))
+        if items and len(items) == len(visible) and set(items).issubset(visible):
+            for key in list(rows):
+                if tree.exists(key):
+                    original_delete(key)
+            rows.clear()
+            return None
+        for key in items:
+            forget(key)
+        return original_delete(*items)
+
+    def attached_items(parent=''):
+        result = set()
+        for key in original_children(parent):
+            result.add(key)
+            result.update(attached_items(key))
+        return result
+
+    def restore(key, row, parent):
+        if tree.exists(key):
+            original_delete(key)
+        original_insert(parent, row['index'], iid=key, text=row['text'],
+                        values=row['values'], tags=row['tags'],
+                        open=row['open'])
+
+    def apply(_event=None):
+        query = entry.get().strip().lower()
+        for key, row in sorted(rows.items(), key=lambda item: item[1]['order']):
+            attached = attached_items()
+            haystack = ' '.join([str(row['text'])]
+                                + [str(value) for value in row['values']]).lower()
+            match = not query or query in haystack
+            parent = row['parent']
+            if parent and parent not in attached:
+                parent = ''
+            if match:
+                if key not in attached or tree.parent(key) != parent:
+                    restore(key, row, parent)
+            elif key in attached:
+                tree.detach(key)
+
+    tree.insert = insert
+    tree.delete = delete
+    tree.apply_filter = apply
+    tree.filter_entry = entry
+    entry.bind('<KeyRelease>', apply)
+    entry.bind('<Return>', apply)
+    return apply
+
+
 def table(parent, columns, widths, *, height=8, expand=True, tree=False,
           tree_title='Оборудование', tree_width=300):
     """Таблица с вертикальной и горизонтальной прокруткой.
@@ -272,8 +359,19 @@ def table(parent, columns, widths, *, height=8, expand=True, tree=False,
     пропадает. Высота задаётся в строках, поэтому таблица растёт под содержимое,
     а лишнее уезжает под вертикальный ползунок.
     """
-    holder = tk.Frame(parent, bg=BG)
-    holder.pack(fill=tk.BOTH if expand else tk.X, expand=expand)
+    outer = tk.Frame(parent, bg=BG)
+    outer.pack(fill=tk.BOTH if expand else tk.X, expand=expand)
+
+    filter_bar = tk.Frame(outer, bg=BG)
+    filter_bar.pack(fill=tk.X, pady=(0, 4))
+    tk.Label(filter_bar, text='Фильтр:', bg=BG, fg=SUB,
+             font=F_BODY).pack(side=tk.LEFT, padx=(0, 6))
+    search = tk.Entry(filter_bar, width=28, font=F_BODY, bg='#ffffff',
+                      relief=tk.FLAT)
+    search.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+    holder = tk.Frame(outer, bg=BG)
+    holder.pack(fill=tk.BOTH, expand=True)
 
     columns = list(columns)
 
@@ -344,6 +442,7 @@ def table(parent, columns, widths, *, height=8, expand=True, tree=False,
     view.after(15, on_configure)
     view.after(40, on_configure)
     view.holder = holder
+    attach_table_filter(view, search)
     return view
 
 

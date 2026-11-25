@@ -73,11 +73,20 @@ def app_dir() -> str:
 
 
 def pgsql_dir() -> str:
-    """Папка с сервером PostgreSQL (bin/, lib/, share/)."""
+    """Папка с дистрибутивом PostgreSQL (bin/, lib/, share/)."""
     override = os.environ.get('GRP_PGSQL_DIR')
     if override:
         return os.path.abspath(override)
-    return os.path.join(app_dir(), 'pgsql')
+    local = os.path.join(app_dir(), 'pgsql')
+    if os.path.isfile(os.path.join(local, 'bin', 'pg_ctl.exe')):
+        return local
+    # При запуске из исходников используем pgsql установленного приложения,
+    # если он есть (чтобы не зависеть от системной службы PostgreSQL).
+    base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+    installed = os.path.join(base, 'Programs', 'GRP Analyzer', 'pgsql')
+    if os.path.isfile(os.path.join(installed, 'bin', 'pg_ctl.exe')):
+        return installed
+    return local
 
 
 def data_dir() -> str:

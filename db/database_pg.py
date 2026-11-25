@@ -602,7 +602,7 @@ class DatabasePG:
         """Все типы запчастей (id, name, norm_years, is_replaceable)"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('SELECT id, name, norm_years, is_replaceable FROM parts ORDER BY name')
+            cursor.execute('SELECT id, name, norm_years, is_replaceable FROM parts ORDER BY is_replaceable DESC, name')
             return cursor.fetchall()
 
     def get_part_by_name(self, name: str) -> Optional[Tuple]:
@@ -773,7 +773,7 @@ class DatabasePG:
                 FROM equipment_parts ep
                 JOIN parts p ON p.id = ep.part_id
                 WHERE ep.equipment_id = %s
-                ORDER BY p.name
+                ORDER BY p.is_replaceable DESC, p.name
             ''', (equipment_id,))
             return cursor.fetchall()
 
@@ -792,7 +792,7 @@ class DatabasePG:
                 FROM equipment_parts ep
                 JOIN parts p ON p.id = ep.part_id
                 WHERE ep.equipment_id = %s
-                ORDER BY p.name, ep.install_date NULLS FIRST, ep.id
+                ORDER BY p.is_replaceable DESC, p.name, ep.install_date NULLS FIRST, ep.id
             ''', (equipment_id,))
             return cursor.fetchall()
 
@@ -814,7 +814,7 @@ class DatabasePG:
                 JOIN parts p ON p.id = ep.part_id
                 JOIN equipment e ON e.id = ep.equipment_id
                 WHERE e.grp_id = %s
-                ORDER BY ep.equipment_id, p.name,
+                ORDER BY ep.equipment_id, p.is_replaceable DESC, p.name,
                          ep.install_date NULLS FIRST, ep.id
             ''', (grp_id,))
             result: Dict[int, List[Tuple]] = {}
