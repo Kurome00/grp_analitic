@@ -171,9 +171,12 @@ def _tree_hier(parent, columns, widths, height=8):
 
 
 def _is_counted_part(detail):
-    """Запчасть участвует в расчёте: норма ровно 5 лет."""
+    """Запчасть участвует в расчёте: признак из каталога, иначе норма 5 лет."""
     if not detail:
         return False
+    flag = detail.get('is_replaceable')
+    if flag is not None:
+        return bool(flag)
     norm = detail.get('norm', detail.get('norm_years'))
     try:
         return abs(float(norm) - PART_NORM_YEARS) < 0.01
@@ -719,12 +722,7 @@ class AlgorithmsWindow:
                  f'Следующее диагностирование: '
                  f'{years_to_text(result.next_diagnosis)} ({diagnosis_date})')
 
-        skipped = [e for e in result.elements if not e.used]
-        note = ''
-        if skipped:
-            note += (f'не вошло в расчёт: {len(skipped)} '
-                     f'({skipped[0].skip_reason})')
-        note_label.config(text=note)
+        note_label.config(text='')
 
         for element in sorted(result.elements,
                               key=lambda e: (not e.used, e.z_element)):

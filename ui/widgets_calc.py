@@ -13,6 +13,8 @@
 import tkinter as tk
 from tkinter import ttk
 
+from ui.table_sort import sorted_indices
+
 # --------------------------------------------------------------------- цвета
 BG = '#eef1f6'
 CARD = '#ffffff'
@@ -263,13 +265,18 @@ class Pane(tk.Frame):
 
 # -------------------------------------------------------------------- таблица
 
-def attach_table_filter(tree, entry):
-    """Фильтр строк по подстроке во всех графах, включая дерево."""
+def attach_table_filter(tree, entry=None):
     original_insert = tree.insert
     original_delete = tree.delete
     original_children = tree.get_children
     rows = {}
     order = [0]
+    sort = {'column': None, 'reverse': False}
+    columns = tuple(tree['columns'])
+    show = tree['show']
+    show_values = show if isinstance(show, (tuple, list)) else str(show).split()
+    tree_columns = ('#0',) if any(str(item) == 'tree' for item in show_values) else ()
+    headings = {col: tree.heading(col, 'text') for col in tree_columns + columns}
 
     def position(parent, key):
         try:
@@ -289,7 +296,7 @@ def attach_table_filter(tree, entry):
             'tags': kwargs.get('tags', ()),
             'open': kwargs.get('open', False),
         }
-        if entry.get().strip():
+        if entry is not None and entry.get().strip():
             tree.after_idle(apply)
         return key
 
@@ -318,35 +325,86 @@ def attach_table_filter(tree, entry):
             result.update(attached_items(key))
         return result
 
-    def restore(key, row, parent):
+    def restore(key, row, parent, index=None):
         if tree.exists(key):
             original_delete(key)
-        original_insert(parent, row['index'], iid=key, text=row['text'],
-                        values=row['values'], tags=row['tags'],
-                        open=row['open'])
+        original_insert(parent, row['index'] if index is None else index,
+                        iid=key, text=row['text'], values=row['values'],
+                        tags=row['tags'], open=row['open'])
+
+    def display_value(row, column):
+        if column == '#0':
+            return row['text']
+        if column in columns:
+            index = columns.index(column)
+            values = row['values']
+            return values[index] if index < len(values) else ''
+        return ''
 
     def apply(_event=None):
-        query = entry.get().strip().lower()
-        for key, row in sorted(rows.items(), key=lambda item: item[1]['order']):
-            attached = attached_items()
+        query = entry.get().strip().lower() if entry is not None else ''
+        match = {}
+        for key, row in rows.items():
             haystack = ' '.join([str(row['text'])]
                                 + [str(value) for value in row['values']]).lower()
-            match = not query or query in haystack
+            match[key] = not query or query in haystack
+        ordered = sorted(rows.items(), key=lambda item: item[1]['order'])
+        visible = {}
+        target_parent = {}
+        for key, row in ordered:
             parent = row['parent']
-            if parent and parent not in attached:
-                parent = ''
-            if match:
-                if key not in attached or tree.parent(key) != parent:
-                    restore(key, row, parent)
-            elif key in attached:
+            visible[key] = match[key]
+            target_parent[key] = parent if parent and visible.get(parent) else ''
+        attached = attached_items()
+        for key in list(attached):
+            if not visible.get(key) or tree.parent(key) != target_parent[key]:
                 tree.detach(key)
+        attached = attached_items()
+        for key, row in ordered:
+            if not visible[key]:
+                continue
+            parent = target_parent[key]
+            if key not in attached or tree.parent(key) != parent:
+                restore(key, row, parent, index=tk.END)
+                attached.add(key)
+        groups = {}
+        for key, _row in ordered:
+            if visible.get(key):
+                groups.setdefault(target_parent[key], []).append(key)
+        for parent, keys in groups.items():
+            keys.sort(key=lambda key: rows[key]['order'])
+            if sort['column'] is not None:
+                values = [display_value(rows[key], sort['column']) for key in keys]
+                keys = [keys[index] for index in sorted_indices(values, sort['reverse'])]
+            for index, key in enumerate(keys):
+                current = original_children(parent)
+                if len(current) <= index or current[index] != key:
+                    tree.move(key, parent, index)
+                rows[key]['index'] = index
+
+    def on_heading(column):
+        if sort['column'] == column:
+            sort['reverse'] = not sort['reverse']
+        else:
+            sort['column'] = column
+            sort['reverse'] = False
+        for col, base in headings.items():
+            title = base
+            if col == sort['column']:
+                title = f'{base} {"▼" if sort["reverse"] else "▲"}'
+            tree.heading(col, text=title, command=lambda c=col: on_heading(c))
+        apply()
+
+    for col, base in headings.items():
+        tree.heading(col, text=base, command=lambda c=col: on_heading(c))
 
     tree.insert = insert
     tree.delete = delete
     tree.apply_filter = apply
     tree.filter_entry = entry
-    entry.bind('<KeyRelease>', apply)
-    entry.bind('<Return>', apply)
+    if entry is not None:
+        entry.bind('<KeyRelease>', apply)
+        entry.bind('<Return>', apply)
     return apply
 
 

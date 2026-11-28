@@ -6,7 +6,7 @@ from tkinter import ttk, messagebox, Toplevel, filedialog
 from datetime import datetime
 from typing import List, Optional
 
-from core.config import DB_CONFIG
+from core.config import DB_CONFIG, part_norm
 from core import diagnostic_log
 from core import equipment_card
 from core import failure_log
@@ -17,7 +17,6 @@ from core.models import Equipment
 from core.timefmt import DurationError, parse_years_strict, years_to_text
 from db.database_pg import DatabasePG
 from integration import excel_sync, word_report_pg
-from integration.pdf_parts_import import scan_pdf, import_to_db, create_catalog_equipment
 from logic.documentary_analyzer import DocumentaryAnalyzer
 
 from .algorithms_view import AlgorithmsWindow
@@ -37,14 +36,19 @@ WORK_TYPES = [
     "Замена по графику",
     "Замена после аварийной заявки",
 ]
-EQUIPMENT_TYPES = ["Регулятор", "ПСК", "ПЗК", "Фильтр"]
-
 # Подписи «без ограничения» в фильтрах таблиц: выбираются наравне со
 # значениями из записей и означают «показывать всё».
 ALL_REASONS = "Все причины"
 ALL_EQUIPMENT = "Всё оборудование"
 ALL_EQUIPMENT_TYPES = "Все типы"
 ALL_PARAMETERS = "Все параметры"
+
+
+def _equipment_type(row) -> str:
+    """Тип записи каталога: из паспорта, а если не задан — из наименования."""
+    return (equipment_card.value(row, 'equip_type').strip()
+            or equipment_card.infer_type(row[1] or ''))
+
 
 # Палитра кнопок: цвет в норме → цвет при наведении.
 # Интерфейс выполнен в единой серой гамме (голубовато-серый).
@@ -74,10 +78,9 @@ MENU_STRUCTURE = [
         ("🧮 Расчёт остаточного ресурса", "open_algorithms", "grp"),
         ("📋 Техническое диагностирование", "view_diagnostics", "grp"),
     ]),
-    # Импорт PDF-альбома и обновление файла Excel — не пункты меню: это
-    # действия внутри своих экранов (кнопка «📂 Загрузить PDF-альбом» в
-    # каталоге, «📤 Экспорт данных» в ремонтном журнале). Файл Excel, кроме того,
-    # перезаписывается сам при каждой правке замен.
+    # Обновление файла Excel — не пункт меню: это кнопка «📤 Экспорт данных»
+    # в ремонтном журнале. Файл Excel, кроме того, перезаписывается сам при
+    # каждой правке замен.
     ("Справочники", [
         ("📦 Каталог оборудования", "view_catalog", "always"),
     ]),
@@ -501,7 +504,8 @@ class GRPAppPG:
         btn.bind("<Leave>", lambda e, b=btn, bg=c1: b.config(bg=bg))
         return btn
 
-    def _scroll_table(self, parent, columns, widths, height=10, headings=None):
+    def _scroll_table(self, parent, columns, widths, height=10, headings=None,
+                      show_filter=True):
         """Таблица с вертикальным и горизонтальным ползунками.
 
         Нижний ползунок нужен всегда: набор граф шире окна, а без него
@@ -512,12 +516,14 @@ class GRPAppPG:
         box = tk.Frame(parent)
         box.pack(fill=tk.BOTH, expand=True)
 
-        filter_row = tk.Frame(box)
-        filter_row.pack(fill=tk.X, pady=(0, 4))
-        tk.Label(filter_row, text="Фильтр:", font=("Arial", 9),
-                 fg="#546E7A").pack(side=tk.LEFT, padx=(0, 6))
-        search = tk.Entry(filter_row, width=28, font=("Arial", 9))
-        search.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        search = None
+        if show_filter:
+            filter_row = tk.Frame(box)
+            filter_row.pack(fill=tk.X, pady=(0, 4))
+            tk.Label(filter_row, text="Фильтр:", font=("Arial", 9),
+                     fg="#546E7A").pack(side=tk.LEFT, padx=(0, 6))
+            search = tk.Entry(filter_row, width=28, font=("Arial", 9))
+            search.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         inner = tk.Frame(box)
         inner.pack(fill=tk.BOTH, expand=True)
@@ -867,8 +873,8 @@ class GRPAppPG:
             "   Все действия применяются к выбранному ГРП: оборудование\n"
             "   и запчасти, замены, расчёт остаточного ресурса, отчёт.\n"
             "4. «Справочники» — каталог моделей оборудования: из него\n"
-            "   подтягиваются запчасти. Альбом запчастей загружается кнопкой\n"
-            "   «📂 Загрузить PDF-альбом» в каталоге.\n"
+            "   подтягиваются запчасти. Тип и срок модели задаются кнопкой\n"
+            "   «✏ Редактировать» в каталоге.\n"
             "5. Ремонтный журнал автоматически пишется в файл «Замены.xlsx»;\n"
             "   пересобрать его вручную — кнопка «📤 Экспорт данных» на экране «Ремонтный журнал»."
         )
@@ -954,17 +960,14 @@ class GRPAppPG:
                                         font=("Arial", 10, "bold"), padx=12, pady=8)
         self.parts_card.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
 
-        self.parts_effective_label = tk.Label(self.parts_card, text="",
-                                              font=("Arial", 10, "bold"), fg="#546E7A")
-        self.parts_effective_label.pack(anchor=tk.W, pady=(0, 4))
-
         parts_frame = tk.Frame(self.parts_card)
         parts_frame.pack(fill=tk.BOTH, expand=True)
 
         pcolumns = ("№", "Запчасть", "Замен.", "Дата последней замены")
         pwidths = {"№": 45, "Запчасть": 320, "Замен.": 55,
                    "Дата последней замены": 160}
-        self.parts_tree = self._scroll_table(parts_frame, pcolumns, pwidths, height=7)
+        self.parts_tree = self._scroll_table(parts_frame, pcolumns, pwidths,
+                                             height=7, show_filter=False)
 
         self.home_tree.bind('<<TreeviewSelect>>', self._on_home_select)
         self.home_tree.bind('<Double-1>', lambda e: self._select_equipment_parts())
@@ -998,14 +1001,12 @@ class GRPAppPG:
         install_txt = equip_install or "—"
         self.parts_card.config(text=f"🔩 Запчасти: {equip_name}  (срок от даты установки: {install_txt})")
 
-        has_replaceable = False
         number = 0
         for ep in parts:
             if ep[5]:  # снятая запись (история замены) — в составе не показываем
                 continue
             number += 1
             zam = "✓" if ep[7] else "—"
-            has_replaceable = has_replaceable or bool(ep[7])
             # Срок запчасти считается от даты её установки, а если она не задана —
             # от даты установки оборудования.
             inst_date = ep[4] or equip_install
@@ -1013,14 +1014,6 @@ class GRPAppPG:
             # графой идёт номер строки.
             self.parts_tree.insert('', tk.END, iid=str(ep[0]), values=(
                 number, ep[2], zam, inst_date or "—"))
-
-        # Сколько осталось, здесь не пишем: срок задают только заменяемые
-        # запчасти (норма 5 лет), и отсчитывается он от даты их установки.
-        self.parts_effective_label.config(
-            text=("📆 Срок оборудования задают заменяемые запчасти (норма 5 лет) — "
-                  "от даты установки запчасти, а без неё от даты установки оборудования."
-                  if has_replaceable else
-                  "💡 Заменяемых запчастей нет — собственного срока у оборудования нет"))
 
     def _selected_part_row(self):
         """Строка выбранной запчасти из нижней панели: (ep_id, name) или None."""
@@ -1227,10 +1220,11 @@ class GRPAppPG:
         ep_data = next((ep for ep in self.db.get_equipment_parts_full(equip_id) if ep[0] == ep_id), None)
         if not ep_data:
             return
-        self.db.update_part_replaceable(ep_data[1], not ep_data[7])
+        flag = not bool(ep_data[7])
+        self.db.update_part_replaceable(ep_data[1], flag)
         self._refresh_parts_panel(equip_id, ctx[1], ctx[2])
-        part = self.db.get_part_by_name(ep_data[2])
-        mark = 'заменяемая (5 лет)' if part and part[3] else 'не заменяемая'
+        mark = (f'заменяемая ({part_norm(flag):g} лет)' if flag
+                else f'не заменяемая ({part_norm(flag):g} лет)')
         self.statusbar.config(text=f"Запчасть '{ep_data[2]}' — {mark}")
 
     def _remove_selected_part(self):
@@ -1343,7 +1337,6 @@ class GRPAppPG:
             self.info_name_label.config(text="ГРП не выбран", fg="#90a4ae")
             self.info_label.config(text="")
             self.parts_card.config(text="🔩 Запчасти выбранного оборудования")
-            self.parts_effective_label.config(text="")
             self._all_equipment_rows = []
             self._refresh_equipment_types()
             return
@@ -1369,7 +1362,6 @@ class GRPAppPG:
         self._refresh_equipment_tree()
 
         self.parts_card.config(text="🔩 Запчасти выбранного оборудования")
-        self.parts_effective_label.config(text="")
 
     def _refresh_equipment_types(self):
         """Типы в фильтре — из оборудования текущего ГРП."""
@@ -1455,16 +1447,26 @@ class GRPAppPG:
         self.catalog_grp_combo.pack(side=tk.LEFT, padx=5)
         self.catalog_grp_combo.bind('<<ComboboxSelected>>', lambda e: self.load_catalog())
 
-        self._btn(select_frame, "📂 Загрузить PDF-альбом", self.view_pdf_import, color='primary', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
+        tk.Label(select_frame, text="Тип:", font=("Arial", 10)).pack(side=tk.LEFT, padx=(10, 5))
+        self.catalog_type_var = tk.StringVar(value=ALL_EQUIPMENT_TYPES)
+        self.catalog_type_combo = ttk.Combobox(
+            select_frame, textvariable=self.catalog_type_var, state='readonly',
+            width=22, values=[ALL_EQUIPMENT_TYPES])
+        self.catalog_type_combo.pack(side=tk.LEFT, padx=5)
+        self.catalog_type_combo.bind('<<ComboboxSelected>>', lambda e: self.load_catalog())
+
         self._btn(select_frame, "➕ Оборудование", self.add_catalog_equipment, color='success', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
+        self._btn(select_frame, "✏ Редактировать", self.edit_catalog_equipment,
+                  color='warning', font_size=9, padx=10).pack(side=tk.LEFT, padx=5)
 
         table_frame = tk.Frame(self.catalog_tab)
         table_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 5))
 
         # Модели каталога нумеруются по порядку: идентификатор записи
         # пользователю не показывается, он хранится в iid строки.
-        columns = ("№", "Наименование", "Срок службы", "Запчасти")
-        col_widths = {"№": 45, "Наименование": 560, "Срок службы": 110, "Запчасти": 80}
+        columns = ("№", "Наименование", "Тип", "Срок службы")
+        col_widths = {"№": 45, "Наименование": 400, "Тип": 160,
+                      "Срок службы": 140}
         self.catalog_tree = self._scroll_table(table_frame, columns, col_widths, height=12)
 
         # Запчасти выбранной модели — встроенная панель (без отдельного окна)
@@ -1483,7 +1485,8 @@ class GRPAppPG:
         # установки в ГРП, а её у каталожной позиции нет — поэтому и графы нет.
         cat_cols = ("№", "Запчасть", "Замен.")
         cat_w = {"№": 45, "Запчасть": 420, "Замен.": 55}
-        self.catalog_parts_tree = self._scroll_table(cpf, cat_cols, cat_w, height=6)
+        self.catalog_parts_tree = self._scroll_table(cpf, cat_cols, cat_w,
+                                                     height=6, show_filter=False)
 
         # Выбор строки или двойной клик — показать запчасти модели
         self.catalog_tree.bind('<<TreeviewSelect>>', lambda e: self._catalog_show_parts())
@@ -1529,6 +1532,18 @@ class GRPAppPG:
                 return g[0]
         return grps[0][0]
 
+    def _refresh_catalog_types(self, equipment):
+        """Подсказки фильтра: все типы плюс типы, уже есть в каталоге."""
+        if not hasattr(self, 'catalog_type_combo'):
+            return
+        found = {_equipment_type(e) for e in equipment}
+        found.discard('')
+        values = [ALL_EQUIPMENT_TYPES] + list(equipment_card.EQUIPMENT_TYPES)
+        values += sorted(found - set(values))
+        self.catalog_type_combo.config(values=values)
+        if self.catalog_type_var.get() not in values:
+            self.catalog_type_var.set(ALL_EQUIPMENT_TYPES)
+
     def load_catalog(self):
         grp_id = self._catalog_grp_id()
         if grp_id is None:
@@ -1538,12 +1553,21 @@ class GRPAppPG:
             self.catalog_tree.delete(row)
 
         equipment = self.db.get_equipment_by_grp(grp_id)
+        self._refresh_catalog_types(equipment)
+        wanted = (self.catalog_type_var.get()
+                  if hasattr(self, 'catalog_type_var') else ALL_EQUIPMENT_TYPES)
+        if wanted != ALL_EQUIPMENT_TYPES:
+            equipment = [e for e in equipment if _equipment_type(e) == wanted]
+
         for number, e in enumerate(equipment, start=1):
-            equip = self._to_equipment_list([e])[0]
-            norm = self._parts_aware_norm(equip)
-            norm_view = years_to_text(norm) if norm else "—"
+            own_life = equipment_card.value(e, 'assigned_life').strip()
+            norm_view = own_life
+            if not norm_view:
+                equip = self._to_equipment_list([e])[0]
+                norm = self._parts_aware_norm(equip)
+                norm_view = years_to_text(norm) if norm else "—"
             self.catalog_tree.insert('', tk.END, iid=str(e[0]), values=(
-                number, e[1], norm_view, len(self.db.get_equipment_parts(e[0]))
+                number, e[1], _equipment_type(e) or "—", norm_view
             ))
         self.statusbar.config(text=f"Каталог: {len(equipment)} единиц оборудования")
 
@@ -1657,14 +1681,41 @@ class GRPAppPG:
         name_entry = tk.Entry(frame, width=45)
         name_entry.grid(row=0, column=1, sticky=tk.W, pady=5)
 
-        tk.Label(frame, text="💡 Даты не нужны — срок службы определится запчастями",
-                 font=("Arial", 8), fg="#6c757d").grid(row=1, column=1, sticky=tk.W)
+        tk.Label(frame, text="Тип:", font=("Arial", 10)).grid(
+            row=1, column=0, sticky=tk.W, pady=5)
+        type_combo = ttk.Combobox(
+            frame, values=list(equipment_card.EQUIPMENT_TYPES), width=43,
+            state='readonly')
+        type_combo.grid(row=1, column=1, sticky=tk.W, pady=5)
+        inferred = equipment_card.infer_type(name_entry.get().strip())
+        type_combo.set(inferred or equipment_card.EQUIPMENT_TYPES[0])
+        type_touched = [False]
+
+        def on_name_key(_event):
+            if type_touched[0]:
+                return
+            guess = equipment_card.infer_type(name_entry.get().strip())
+            if guess:
+                type_combo.set(guess)
+
+        def on_type_selected(_event):
+            type_touched[0] = True
+
+        name_entry.bind('<KeyRelease>', on_name_key)
+        type_combo.bind('<<ComboboxSelected>>', on_type_selected)
+
+        tk.Label(frame, text="💡 Даты не нужны — срок службы можно задать при редактировании",
+                 font=("Arial", 8), fg="#6c757d").grid(row=2, column=1, sticky=tk.W)
 
         def save():
             try:
                 name = name_entry.get().strip()
                 if not name:
                     messagebox.showerror("Ошибка", "Введите наименование!")
+                    return
+                equip_type = type_combo.get().strip()
+                if not equip_type:
+                    messagebox.showerror("Ошибка", "Выберите тип оборудования!")
                     return
                 same = self._catalog_same_equipment(grp_id, name)
                 if same is not None:
@@ -1675,9 +1726,11 @@ class GRPAppPG:
                         "Откройте его и добавьте запчасти либо впишите другое "
                         "наименование.")
                     return
-                self.db.add_equipment(grp_id, name, None, None)
+                details = equipment_card.details({'equip_type': equip_type})
+                self.db.add_equipment(grp_id, name, None, None, details=details)
                 messagebox.showinfo("Успех", "✅ Оборудование добавлено в каталог!")
                 window.destroy()
+                self.catalog_type_var.set(ALL_EQUIPMENT_TYPES)
                 self.load_catalog()
             except Exception as e:
                 messagebox.showerror("Ошибка", str(e))
@@ -1686,9 +1739,10 @@ class GRPAppPG:
         btn_frame.pack(pady=15)
         self._btn(btn_frame, "💾 Сохранить", save, color='success', font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
         self._btn(btn_frame, "❌ Отмена", window.destroy, color='danger', font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
-        fit_window(window, min_width=560, min_height=260)
+        fit_window(window, min_width=560, min_height=300)
 
-    def _catalog_same_equipment(self, grp_id: int, name: str):
+    def _catalog_same_equipment(self, grp_id: int, name: str,
+                                exclude_id: int = None):
         """Такая же модель уже есть в каталоге? → (номер строки, название).
 
         Номер — место записи в списке каталога (как в графе «№»), а не
@@ -1696,12 +1750,118 @@ class GRPAppPG:
         наименований — в core.equipment_card: «РДС-32» и «рдс-32» это одна
         модель, и заводить её второй раз незачем.
         """
-        equipment = self.db.get_equipment_by_grp(grp_id)
+        equipment = [e for e in self.db.get_equipment_by_grp(grp_id)
+                     if e[0] != exclude_id]
         twin = equipment_card.find_by_name(equipment, name)
         if twin is None:
             return None
         number = [row[0] for row in equipment].index(twin[0]) + 1
         return number, equipment_card.value(twin, 'name')
+
+    def edit_catalog_equipment(self):
+        """Правка модели каталога: название, тип, срок службы и удаление."""
+        selected = self.catalog_tree.selection()
+        if not selected:
+            messagebox.showwarning("Внимание", "Выберите оборудование в каталоге!")
+            return
+        equip_id = int(selected[0])
+        grp_id = self._catalog_grp_id()
+        row = next((e for e in self.db.get_equipment_by_grp(grp_id)
+                    if e[0] == equip_id), None)
+        if row is None:
+            return
+        current_name = equipment_card.value(row, 'name')
+        current_type = _equipment_type(row)
+        current_life = equipment_card.value(row, 'assigned_life')
+
+        window = Toplevel(self.root)
+        window.title("Редактирование оборудования каталога")
+        window.transient(self.root)
+        window.grab_set()
+        tk.Label(window, text="✏ Оборудование каталога",
+                 font=("Arial", 12, "bold"), fg="#546E7A").pack(pady=10)
+        frame = tk.Frame(window)
+        frame.pack(padx=16, pady=6)
+
+        tk.Label(frame, text="Наименование:", font=("Arial", 10)).grid(
+            row=0, column=0, sticky=tk.W, pady=5, padx=(0, 10))
+        name_entry = tk.Entry(frame, width=42)
+        name_entry.insert(0, current_name)
+        name_entry.grid(row=0, column=1, sticky=tk.W, pady=5)
+
+        tk.Label(frame, text="Тип:", font=("Arial", 10)).grid(
+            row=1, column=0, sticky=tk.W, pady=5, padx=(0, 10))
+        choices = list(equipment_card.EQUIPMENT_TYPES)
+        if current_type and current_type not in choices:
+            choices.append(current_type)
+        combo = ttk.Combobox(frame, values=choices, width=40, state='readonly')
+        combo.set(current_type)
+        combo.grid(row=1, column=1, sticky=tk.W, pady=5)
+
+        tk.Label(frame, text="Срок службы:", font=("Arial", 10)).grid(
+            row=2, column=0, sticky=tk.W, pady=5, padx=(0, 10))
+        life_entry = tk.Entry(frame, width=42)
+        life_entry.insert(0, current_life or equipment_card.DEFAULT_ASSIGNED_LIFE)
+        life_entry.grid(row=2, column=1, sticky=tk.W, pady=5)
+        tk.Label(frame, text="например: 20 лет", font=("Arial", 8),
+                 fg="#6c757d").grid(row=3, column=1, sticky=tk.W)
+
+        def save():
+            try:
+                name = name_entry.get().strip()
+                if not name:
+                    messagebox.showerror("Ошибка", "Введите наименование!",
+                                         parent=window)
+                    return
+                equip_type = combo.get().strip()
+                if not equip_type:
+                    messagebox.showerror("Ошибка", "Выберите тип!", parent=window)
+                    return
+                life = equipment_card.parse_life(life_entry.get().strip())
+                twin = self._catalog_same_equipment(grp_id, name, equip_id)
+                if twin is not None:
+                    messagebox.showerror(
+                        "Ошибка",
+                        f"Такое оборудование уже есть: «{twin[1]}» (строка №{twin[0]}).",
+                        parent=window)
+                    return
+                details = {key: equipment_card.value(row, key)
+                           for key in equipment_card.DETAIL_COLUMNS}
+                details.update({'equip_type': equip_type, 'assigned_life': life})
+                self.db.update_equipment(equip_id, name, row[2], row[3],
+                                         details=details)
+                window.destroy()
+                self.load_catalog()
+                if self.catalog_tree.exists(str(equip_id)):
+                    self.catalog_tree.selection_set(str(equip_id))
+                    self._catalog_show_parts()
+            except DurationError as e:
+                messagebox.showerror("Ошибка", str(e), parent=window)
+            except Exception as e:
+                messagebox.showerror("Ошибка", str(e), parent=window)
+
+        def delete():
+            if not messagebox.askyesno(
+                    "Подтверждение",
+                    f"Удалить оборудование «{current_name}» из каталога?",
+                    parent=window):
+                return
+            self.db.delete_equipment(equip_id)
+            window.destroy()
+            for part_row in self.catalog_parts_tree.get_children():
+                self.catalog_parts_tree.delete(part_row)
+            self.catalog_parts_card.config(text="🔩 Запчасти модели")
+            self.load_catalog()
+
+        buttons = tk.Frame(window)
+        buttons.pack(pady=12)
+        self._btn(buttons, "💾 Сохранить", save, color='success',
+                  font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
+        self._btn(buttons, "🗑 Удалить", delete, color='danger',
+                  font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
+        self._btn(buttons, "❌ Отмена", window.destroy, color='neutral',
+                  font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
+        fit_window(window, min_width=520, min_height=320)
 
     def _catalog_show_parts(self):
         """Показать запчасти выбранной модели в встроенной панели каталога."""
@@ -1808,8 +1968,11 @@ class GRPAppPG:
             except DurationError as e:
                 messagebox.showerror("Ошибка", str(e))
                 return
+            flag = bool(replace_var.get())
+            if flag != bool(ep_data[7]):
+                self.db.update_part_replaceable(ep_data[1], flag)
+                years = part_norm(flag)
             self.db.update_part(ep_data[1], ep_data[2], years)
-            self.db.update_part_replaceable(ep_data[1], bool(replace_var.get()))
             self.db.update_equipment_part(
                 ep_id, install_entry.get().strip() or None, ep_data[5])
             editor.destroy()
@@ -1882,10 +2045,14 @@ class GRPAppPG:
         ep_data = next((ep for ep in self.db.get_equipment_parts_full(equip_id) if ep[0] == ep_id), None)
         if not ep_data:
             return
-        self.db.update_part_replaceable(ep_data[1], not ep_data[7])
+        flag = not bool(ep_data[7])
+        self.db.update_part_replaceable(ep_data[1], flag)
+        self.load_catalog()
+        if self.catalog_tree.exists(str(equip_id)):
+            self.catalog_tree.selection_set(str(equip_id))
         self._catalog_refresh_parts(equip_id, equip_name)
-        part_row = self.db.get_part_by_name(ep_data[2])
-        mark = 'заменяемая (5 лет)' if part_row and part_row[3] else 'не заменяемая'
+        mark = (f'заменяемая ({part_norm(flag):g} лет)' if flag
+                else f'не заменяемая ({part_norm(flag):g} лет)')
         self.statusbar.config(text=f"Запчасть '{ep_data[2]}' — {mark}")
 
     def _catalog_inline_remove_part(self):
@@ -1991,8 +2158,7 @@ class GRPAppPG:
         self._build_repair_details()
 
         tk.Label(self.repairs_tab,
-                 text="💡 Выберите строку — снизу откроется полная карточка записи.\n"
-                      "Кнопка «Экспорт данных» переписывает файл «Замены.xlsx»; "
+                 text="Кнопка «Экспорт данных» переписывает файл «Замены.xlsx»; "
                       "записи со сбросом срока подсвечиваются.",
                  fg="#6c757d", font=("Arial", 9), justify=tk.CENTER).pack(pady=5)
 

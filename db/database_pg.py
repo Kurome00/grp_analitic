@@ -823,10 +823,13 @@ class DatabasePG:
             return result
 
     def update_part_replaceable(self, part_id: int, is_replaceable: bool):
-        """Отметить деталь в справочнике как заменяемую / не заменяемую."""
+        """Отметить деталь в справочнике и привести её норму к 5/20 годам."""
+        flag = bool(is_replaceable)
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('UPDATE parts SET is_replaceable = %s WHERE id = %s', (is_replaceable, part_id))
+            cursor.execute(
+                'UPDATE parts SET is_replaceable = %s, norm_years = %s WHERE id = %s',
+                (flag, part_norm(flag), part_id))
 
     def update_equipment_part(self, ep_id: int, install_date: str = None, removal_date: str = None):
         """Обновление дат запчасти в составе оборудования"""
