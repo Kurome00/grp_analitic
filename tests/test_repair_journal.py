@@ -1,10 +1,10 @@
-"""Ремонтный журнал: порядок граф, чтение строки, влияние на срок службы.
+"""Ремонтный журнал: порядок граф, чтение строки, эффект замены.
 
 Тесты фиксируют:
 
 * порядок граф таблицы — он задан заказчиком (дата ремонта, оборудование,
-  место работы, что заменено, причина, влияние на срок, документ-основание,
-  ответственный, вид работ, примечание), поэтому перестановка граф ломает
+  место работы, что заменено, причина, документ-основание, ответственный,
+  вид работ, примечание), поэтому перестановка граф ломает
   документ, а не только экран; наработка и остаточный ресурс хранятся в
   записи, но в журнале не показываются;
 * прежние поля записи («Лида.xlsx»: дата, обозначение, тип, модель,
@@ -32,6 +32,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import equipment_card  # noqa: E402
 from core import repair_journal  # noqa: E402
 from core.timefmt import DurationError  # noqa: E402
+from logic.algorithms import GRPResourceCalculator  # noqa: E402
+from ui.algorithms_view import AlgorithmsWindow, _last_replacement_on  # noqa: E402
 
 # Строка выборки get_replacements_detailed в порядке DETAILED_COLUMNS.
 DETAILED_ROW = (5, '2023-05-12', 'С-150', 'Регулятор', 'КРОН-150',
@@ -49,8 +51,7 @@ BY_GRP_ROW = (5, '2023-05-12', 'С-150', 'Регулятор', 'КРОН-150',
 
 # Порядок граф, заданный заказчиком. Первой идёт «№» — номер записи в списке.
 REQUESTED_ORDER = ('replace_date', 'equipment', 'scheme_number', 'part',
-                   'reason', 'life_effect', 'document', 'supervisor',
-                   'work_type', 'note')
+                   'reason', 'document', 'supervisor', 'work_type', 'note')
 
 
 def column(key: str) -> int:
@@ -159,7 +160,8 @@ class TestReading(unittest.TestCase):
         self.assertEqual(len(cells), len(repair_journal.TABLE_COLUMNS))
 
     def test_none_and_spaces_become_empty(self):
-        cells = repair_journal.table_cells(row_with('note', '   '))
+        row = row_with('effect', '')
+        cells = repair_journal.table_cells(row_with('note', '   ', row))
         self.assertEqual(cells[column('note')], repair_journal.EMPTY)
         cells = repair_journal.table_cells(row_with('document', None))
         self.assertEqual(cells[column('document')], repair_journal.EMPTY)
@@ -175,14 +177,14 @@ class TestReading(unittest.TestCase):
         self.assertEqual(repair_journal.date_text('05.2023'), '05.2023')
         self.assertEqual(repair_journal.date_text(''), '')
 
-    def test_part_cell_shows_name_and_designation(self):
+    def test_part_cell_shows_only_the_name(self):
         cells = repair_journal.table_cells(DETAILED_ROW)
-        self.assertEqual(cells[column('part')], 'Седло клапана · С-150')
+        self.assertEqual(cells[column('part')], 'Седло клапана')
 
-    def test_part_cell_falls_back_to_the_designation(self):
-        """У записи без привязки название взять негде — видно обозначение."""
+    def test_part_cell_ignores_the_designation(self):
+        """Обозначение хранится в записи, но в журнале не показывается."""
         cells = repair_journal.table_cells(row_with('part_name', ''))
-        self.assertEqual(cells[column('part')], 'С-150')
+        self.assertEqual(cells[column('part')], repair_journal.EMPTY)
 
     def test_part_cell_of_empty_record_is_a_dash(self):
         row = row_with('part_name', '')
@@ -202,17 +204,21 @@ class TestReading(unittest.TestCase):
         self.assertEqual(repair_journal.table_cells(
             row_with('equipment_name', ''))[column('equipment')], 'КРОН-150')
 
-    def test_life_effect_is_shown_for_records_that_reset_the_life(self):
+    def test_note_is_marked_for_records_that_reset_the_life(self):
         self.assertEqual(
-            repair_journal.table_cells(DETAILED_ROW)[column('life_effect')],
-            'Да')
+            repair_journal.table_cells(DETAILED_ROW)[column('note')],
+            '⚠ плановый')
         self.assertEqual(
             repair_journal.table_cells(
-                row_with('effect', ''))[column('life_effect')],
-            repair_journal.EMPTY)
+                row_with('effect', ''))[column('note')],
+            'плановый')
+        self.assertEqual(
+            repair_journal.table_cells(
+                row_with('note', '', row_with('effect', 'part')))[column('note')],
+            '⚠ сброс срока')
 
     def test_effect_of_a_record_is_readable_from_the_record(self):
-        """Effect хранится в записи: по нему подсвечивается строка журнала."""
+        """Effect хранится в записи: по нему помечается примечание журнала."""
         self.assertEqual(
             repair_journal.value(DETAILED_ROW, 'effect',
                                  repair_journal.RECORD_COLUMNS), 'part')
@@ -366,6 +372,37 @@ class FilterRowsTests(unittest.TestCase):
         matched = repair_journal.filter_rows(
             [BY_GRP_ROW], 'Износ седла', columns=repair_journal.BY_GRP_COLUMNS)
         self.assertEqual(len(matched), 1)
+
+
+class JournalAgeTests(unittest.TestCase):
+    def test_last_replacement_is_chronological_across_date_formats(self):
+        journal = {'x': {'entries': [
+            {'date': '2026-05-21'}, {'date': '07.10.2026'},
+            {'date': '11.2023'}, {'date': 'не дата'},
+        ]}}
+        self.assertEqual(_last_replacement_on(journal), '2026-10-07')
+
+    def test_journal_entry_does_not_reset_unrelated_part_date(self):
+        app = AlgorithmsWindow.__new__(AlgorithmsWindow)
+        app.grp_id = 1
+        app.equipment_data = [(1, 'Регулятор', '2016-06-01', None)]
+        app._load_journal = lambda: {'регулятор': {
+            'fail': 0, 'damage': 0, 'poor': 0, 'total': 1,
+            'entries': [{'date': '2026-11-28'}]}}
+        app._load_checks = lambda: []
+        app._load_parts_by_equipment = lambda: {}
+        app._load_details = lambda equip, warnings, parts: [{
+            'name': 'Пилот', 'norm_years': 5, 'install_date': None,
+            'is_replaceable': True}]
+        app._load_state_params = lambda equip, checks: []
+        payload, _warnings = app._collect_input({})
+        self.assertNotIn('replaced_on', payload[0])
+
+        calc = GRPResourceCalculator.__new__(GRPResourceCalculator)
+        details = calc._active_details(payload[0])
+        self.assertEqual(details[0]['install_source'],
+                         'дата установки оборудования')
+        self.assertEqual(details[0]['install_date'], '2016-06-01')
 
 
 if __name__ == '__main__':

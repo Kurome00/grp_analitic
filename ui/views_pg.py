@@ -12,7 +12,7 @@ from core import equipment_card
 from core import failure_log
 from core import grp_passport
 from core import repair_journal
-from core.lifetimes import date_key, parse_date
+from core.lifetimes import DAYS_IN_YEAR, date_key, parse_date
 from core.models import Equipment
 from core.timefmt import DurationError, parse_years_strict, years_to_text
 from db.database_pg import DatabasePG
@@ -20,6 +20,7 @@ from integration import excel_sync, word_report_pg
 from logic.documentary_analyzer import DocumentaryAnalyzer
 
 from .algorithms_view import AlgorithmsWindow
+from .auth_view import PasswordDialog, UsersDialog
 from .date_picker import DateEntry
 from .diagnostics_chart import DiagnosticsChartWindow
 from .widgets_calc import Pane, attach_table_filter
@@ -84,6 +85,10 @@ MENU_STRUCTURE = [
     ("Справочники", [
         ("📦 Каталог оборудования", "view_catalog", "always"),
     ]),
+    ("Учётная запись", [
+        ("🔑 Сменить пароль", "change_password", "always"),
+        ("👥 Пользователи", "manage_users", "admin"),
+    ]),
 ]
 
 
@@ -107,22 +112,12 @@ def _grp_passport_form(frame, values: dict = None):
             widget = ttk.Combobox(frame, width=28, state='readonly',
                                   values=list(grp_passport.COATING_CHOICES))
             widget.set(current)
+        elif key in ('accept_date', 'commission_date'):
+            widget = DateEntry(frame, width=32)
+            widget.insert(0, current)
         else:
             widget = tk.Entry(frame, width=32)
             widget.insert(0, current)
-            if key in ('accept_date', 'commission_date') and not current:
-                widget.insert(0, 'ДД.ММ.ГГГГ')
-                widget.config(fg='#9e9e9e')
-                def _on_focus_in(e, w=widget):
-                    if w.get() == 'ДД.ММ.ГГГГ':
-                        w.delete(0, tk.END)
-                        w.config(fg='#000000')
-                def _on_focus_out(e, w=widget):
-                    if not w.get().strip():
-                        w.insert(0, 'ДД.ММ.ГГГГ')
-                        w.config(fg='#9e9e9e')
-                widget.bind('<FocusIn>', _on_focus_in, add='+')
-                widget.bind('<FocusOut>', _on_focus_out, add='+')
         widget.grid(row=row, column=1, sticky='ew', pady=4, padx=(0, 8))
         widgets[key] = widget
     frame.grid_columnconfigure(0, weight=0)
@@ -134,10 +129,7 @@ def _grp_passport_values(widgets) -> dict:
     """Сведения паспорта из формы: {ключ: строка} — как их принимает база."""
     result = {}
     for key, widget in widgets.items():
-        value = widget.get().strip()
-        if value == 'ДД.ММ.ГГГГ':
-            value = ''
-        result[key] = value
+        result[key] = widget.get().strip()
     return result
 
 
@@ -306,23 +298,27 @@ def _equipment_row_dialog(app, item=None, can_delete=False):
         window.destroy()
 
     def save():
+        missing = [
+            label.rstrip('*')
+            for key, label, _hint in equipment_card.FORM_FIELDS
+            if label.endswith('*') and not widgets[key].get().strip()
+        ]
+        if missing:
+            messagebox.showerror(
+                "Ошибка", "Заполните обязательные поля:\n• " + "\n• ".join(missing),
+                parent=window)
+            return
         name = widgets['name'].get().strip()
-        if not name:
-            messagebox.showerror("Ошибка", "Введите наименование оборудования!",
-                                 parent=window)
-            return
         install = widgets['install_date'].get().strip()
-        if not install:
-            messagebox.showerror("Ошибка", "Дата монтажа (установки) обязательна!",
-                                 parent=window)
-            return
         if parse_date(install) is None:
             messagebox.showerror("Ошибка", "Дата монтажа непонятна.\n"
-                                           "Пример: 2020-01-15", parent=window)
+                                           "Пример: 15.01.2020", parent=window)
             return
         try:
             assigned_life = equipment_card.parse_life(
                 widgets['assigned_life'].get())
+            assigned_hours = equipment_card.parse_hours(
+                widgets['assigned_hours'].get())
         except DurationError as e:
             messagebox.showerror("Ошибка", str(e), parent=window)
             return
@@ -335,6 +331,7 @@ def _equipment_row_dialog(app, item=None, can_delete=False):
             for key, _label, _hint in equipment_card.FORM_FIELDS
             if key not in ('name', 'install_date')})
         result['assigned_life'] = assigned_life
+        result['assigned_hours'] = assigned_hours
         window.destroy()
 
     buttons = tk.Frame(window)
@@ -455,9 +452,10 @@ class EquipmentListEditor:
 class GRPAppPG:
     """Главный класс приложения с PostgreSQL"""
 
-    def __init__(self, root):
+    def __init__(self, root, db=None, current_user=None):
         self.root = root
-        self.db = DatabasePG(DB_CONFIG)
+        self.db = db if db is not None else DatabasePG(DB_CONFIG)
+        self.current_user = current_user or ''
         self.doc_analyzer = DocumentaryAnalyzer(self.db)
         self.current_grp_id: Optional[int] = None
         self.current_grp_name: str = ""
@@ -582,6 +580,12 @@ class GRPAppPG:
         )
         self.help_btn.pack(side=tk.RIGHT, padx=14, pady=6)
 
+        self.user_label = tk.Label(
+            self.top_bar, text=f"👤 {self.current_user or '—'}",
+            font=("Arial", 10, "bold"), bg="#263238", fg="#cfd8dc"
+        )
+        self.user_label.pack(side=tk.RIGHT, padx=(6, 0))
+
         # === Основная область: серое меню слева + контент ===
         self.body = tk.Frame(self.root, bg="#eceff1")
         self.body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -616,8 +620,8 @@ class GRPAppPG:
 
         self._build_menu()
 
-        # Показываем стартовый экран (пустая таблица, ГРП не выбран)
-        self.show_view("grp")
+        # Стартовый экран — список ГРП: отсюда выбирают или создают объект.
+        self.choose_grp()
 
         # Окно по содержимому, но не больше экрана
         self.root.after(60, lambda: resize_root(self.root, min_width=1100, min_height=700))
@@ -653,10 +657,27 @@ class GRPAppPG:
             handler()
 
     def _set_menu_grp_state(self, enabled: bool):
-        """Включает/отключает пункты меню, требующие выбранного ГРП."""
+        """Включает пункты по выбранному ГРП и правам текущего пользователя."""
         for cmd, (btn, scope) in self.menu_buttons.items():
             if scope == 'grp':
                 btn.config(state="normal" if enabled else "disabled")
+            elif scope == 'admin':
+                allowed = self.current_user == 'admin'
+                btn.config(state="normal" if allowed else "disabled")
+
+    def change_password(self):
+        """Сменить пароль текущего пользователя."""
+        if PasswordDialog.show(self.root, self.db, self.current_user):
+            self.statusbar.config(text="Пароль изменён")
+
+    def manage_users(self):
+        """Управление учётными записями (доступно администратору)."""
+        if self.current_user != 'admin':
+            messagebox.showwarning(
+                "Недостаточно прав", "Управление пользователями доступно "
+                "только администратору.", parent=self.root)
+            return
+        UsersDialog.show(self.root, self.db, self.current_user)
 
     def toggle_sidebar(self):
         """Открыть/закрыть серое меню.
@@ -833,10 +854,37 @@ class GRPAppPG:
             if grp is not None:
                 self._open_edit_grp(grp[0])
 
+        def remove():
+            grp = selected_grp()
+            if grp is None:
+                return
+            if self._is_catalog_grp_name(grp[1]):
+                messagebox.showwarning(
+                    "Внимание",
+                    "Каталог оборудования — служебный справочник, "
+                    "удалить его нельзя.")
+                return
+            if not messagebox.askyesno(
+                    "Подтверждение",
+                    f"Удалить ГРП '{grp[1]}' (ID={grp[0]})?\n"
+                    f"Оборудование и история диагностик будут удалены!"):
+                return
+            try:
+                self.db.delete_grp(grp[0])
+            except Exception as e:
+                messagebox.showerror("Ошибка", f"Не удалось удалить ГРП:\n{e}")
+                return
+            if grp[0] == self.current_grp_id:
+                self.clear_current_grp()
+            self.statusbar.config(text=f"ГРП '{grp[1]}' удалён")
+            fill()
+
         tree.bind('<Double-1>', lambda e: pick())
         self._btn(buttons, "➕ Создать", self.add_grp, color='success',
                   font_size=10, padx=14).pack(side=tk.LEFT, padx=(0, 6))
         self._btn(buttons, "✏ Редактировать", edit, color='warning',
+                  font_size=10, padx=14).pack(side=tk.LEFT, padx=6)
+        self._btn(buttons, "🗑 Удалить", remove, color='danger',
                   font_size=10, padx=14).pack(side=tk.LEFT, padx=6)
         self._btn(buttons, "🗂 Выбрать", pick, color='primary',
                   font_size=10, padx=14).pack(side=tk.LEFT, padx=6)
@@ -865,9 +913,9 @@ class GRPAppPG:
         messagebox.showinfo(
             "❓ Справка",
             "Быстрый старт:\n\n"
-            "1. Меню «☰» слева. Откройте «📋 Список ГРП».\n"
-            "   Там можно создать, отредактировать и выбрать ГРП; удаление —\n"
-            "   в форме редактирования.\n"
+             "1. Меню «☰» слева. Откройте «📋 Список ГРП».\n"
+             "   Там можно создать, отредактировать, удалить и выбрать ГРП.\n"
+
             "2. Выбранный ГРП показывается вверху слева.\n"
             "3. Каждый пункт меню открывает свой экран в этом же окне.\n"
             "   Все действия применяются к выбранному ГРП: оборудование\n"
@@ -934,15 +982,19 @@ class GRPAppPG:
         date_filter_frame = tk.Frame(equip_card)
         date_filter_frame.pack(fill=tk.X, pady=(0, 4))
         tk.Label(date_filter_frame, text="Дата монтажа с:", font=("Arial", 9)).pack(side=tk.LEFT)
-        self.equip_date_from = DateEntry(date_filter_frame, width=12)
+        self.equip_date_from_var = tk.StringVar()
+        self.equip_date_from = DateEntry(date_filter_frame, width=12,
+                                         textvariable=self.equip_date_from_var)
         self.equip_date_from.pack(side=tk.LEFT, padx=(5, 8))
         tk.Label(date_filter_frame, text="по:", font=("Arial", 9)).pack(side=tk.LEFT)
-        self.equip_date_to = DateEntry(date_filter_frame, width=12)
+        self.equip_date_to_var = tk.StringVar()
+        self.equip_date_to = DateEntry(date_filter_frame, width=12,
+                                       textvariable=self.equip_date_to_var)
         self.equip_date_to.pack(side=tk.LEFT, padx=(5, 4))
         tk.Label(date_filter_frame, text="(ДД.ММ.ГГГГ)", fg="#6c757d",
                  font=("Arial", 8)).pack(side=tk.LEFT)
-        for entry in (self.equip_date_from, self.equip_date_to):
-            entry.entry.bind('<KeyRelease>', lambda _e: self._refresh_equipment_tree())
+        for var in (self.equip_date_from_var, self.equip_date_to_var):
+            var.trace_add('write', lambda *_: self._refresh_equipment_tree())
         self._all_equipment_rows = []
 
         # Графы — паспортные сведения единицы (core.equipment_card): первой
@@ -960,6 +1012,16 @@ class GRPAppPG:
                                         font=("Arial", 10, "bold"), padx=12, pady=8)
         self.parts_card.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
 
+        parts_toolbar = tk.Frame(self.parts_card)
+        parts_toolbar.pack(fill=tk.X, pady=(0, 4))
+        self._btn(parts_toolbar, "➕ Добавить запчасть", self._add_part_to_selected,
+                  color='success', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
+        self._btn(parts_toolbar, "🕒 Срок службы запчасти",
+                  self._edit_selected_part_norm, color='warning',
+                  font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
+        self._btn(parts_toolbar, "🗑 Удалить", self._remove_selected_part,
+                  color='danger', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
+
         parts_frame = tk.Frame(self.parts_card)
         parts_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -967,7 +1029,8 @@ class GRPAppPG:
         pwidths = {"№": 45, "Запчасть": 320, "Замен.": 55,
                    "Дата последней замены": 160}
         self.parts_tree = self._scroll_table(parts_frame, pcolumns, pwidths,
-                                             height=7, show_filter=False)
+                                              height=7)
+
 
         self.home_tree.bind('<<TreeviewSelect>>', self._on_home_select)
         self.home_tree.bind('<Double-1>', lambda e: self._select_equipment_parts())
@@ -1143,7 +1206,6 @@ class GRPAppPG:
             ctx = self._current_selected_equip()
             if ctx:
                 self._refresh_parts_panel(ctx[0], ctx[1], ctx[2])
-                self.load_home()
 
         btn_frame = tk.Frame(edit_window)
         btn_frame.pack(pady=12)
@@ -1169,11 +1231,11 @@ class GRPAppPG:
     def _edit_part_norm_dialog(self, ep_data: tuple):
         """Диалог изменения нормы (срока службы) запчасти."""
         norm_window = Toplevel(self.root)
-        norm_window.title("Изменить норму запчасти")
+        norm_window.title("Срок службы запчасти")
         norm_window.transient(self.root)
         norm_window.grab_set()
 
-        tk.Label(norm_window, text=f"✏ Норма запчасти: {ep_data[2]}",
+        tk.Label(norm_window, text=f"✏ Срок службы запчасти: {ep_data[2]}",
                  font=("Arial", 12, "bold")).pack(pady=10)
 
         frame = tk.Frame(norm_window)
@@ -1287,7 +1349,9 @@ class GRPAppPG:
             equip_id, item['name'], item['install_date'],
             item.get('removal_date') or None,
             details=equipment_card.details(item))
-        self.load_home()
+        row = self._reload_equipment_keeping(equip_id)
+        if row is not None:
+            self._refresh_parts_panel(equip_id, row[1], row[2])
         self.statusbar.config(text=f"Оборудование '{equip_name}' изменено")
 
     def _check_selected_norm(self):
@@ -1338,6 +1402,7 @@ class GRPAppPG:
             self.info_label.config(text="")
             self.parts_card.config(text="🔩 Запчасти выбранного оборудования")
             self._all_equipment_rows = []
+            self._home_grp = None
             self._refresh_equipment_types()
             return
 
@@ -1348,20 +1413,30 @@ class GRPAppPG:
         equipment = self.db.get_equipment_by_grp(grp[0])
         repl_count = self.db.count_replacements_by_grp(grp[0])
 
-        passport = grp_passport.values(grp)
         self.info_name_label.config(text=grp[1], fg="#37474F")
-        self.info_label.config(text=(
-            f"Линий: {grp[2]}   |   "
-            f"Оборудование: {len(equipment)} шт.   |   Ремонтный журнал: {repl_count}\n"
-            f"Адрес: {passport.get('address') or '—'}   |   "
-            f"Рег. №: {passport.get('reg_number') or '—'}"
-        ))
+        self._home_grp = grp
+        self._home_replacements = repl_count
 
         self._all_equipment_rows = list(equipment)
         self._refresh_equipment_types()
         self._refresh_equipment_tree()
 
         self.parts_card.config(text="🔩 Запчасти выбранного оборудования")
+
+    def _home_info_text(self, shown=None):
+        grp = getattr(self, '_home_grp', None)
+        if not grp:
+            return ""
+        passport = grp_passport.values(grp)
+        total = len(getattr(self, '_all_equipment_rows', []))
+        count = (f"Оборудование: {total} шт." if shown is None or shown == total
+                 else f"Оборудование: {shown} из {total} шт. (фильтр)")
+        return (
+            f"Линии: {grp[2]}   |   {count}   |   "
+            f"Ремонтный журнал: {getattr(self, '_home_replacements', 0)}\n"
+            f"Адрес: {passport.get('address') or '—'}   |   "
+            f"Рег. №: {passport.get('reg_number') or '—'}"
+        )
 
     def _refresh_equipment_types(self):
         """Типы в фильтре — из оборудования текущего ГРП."""
@@ -1384,17 +1459,37 @@ class GRPAppPG:
             self.home_tree.delete(row)
         equip_type = (self.equip_type_var.get()
                       if hasattr(self, 'equip_type_var') else ALL_EQUIPMENT_TYPES)
+        name = self.equip_filter_var.get() if hasattr(self, 'equip_filter_var') else ''
+        scheme = self.equip_scheme_var.get() if hasattr(self, 'equip_scheme_var') else ''
+        date_from = self._filter_date(self.equip_date_from) if hasattr(self, 'equip_date_from') else None
+        date_to = self._filter_date(self.equip_date_to) if hasattr(self, 'equip_date_to') else None
+        rows = getattr(self, '_all_equipment_rows', [])
         matched = equipment_card.filter_rows(
-            getattr(self, '_all_equipment_rows', []),
+            rows,
             '' if equip_type == ALL_EQUIPMENT_TYPES else equip_type,
-            self.equip_filter_var.get() if hasattr(self, 'equip_filter_var') else '',
-            self.equip_scheme_var.get() if hasattr(self, 'equip_scheme_var') else '',
-            self._filter_date(self.equip_date_from) if hasattr(self, 'equip_date_from') else None,
-            self._filter_date(self.equip_date_to) if hasattr(self, 'equip_date_to') else None,
+            name, scheme, date_from, date_to,
         )
         for number, e in enumerate(matched, start=1):
             self.home_tree.insert('', tk.END, iid=str(e[0]),
                                   values=[number] + equipment_card.table_view(e))
+        active = any((equip_type != ALL_EQUIPMENT_TYPES, name, scheme,
+                      date_from is not None, date_to is not None))
+        self.info_label.config(text=self._home_info_text(
+            len(matched) if active else None))
+        if self.current_grp_id is not None:
+            self.statusbar.config(text=(
+                f"Оборудование: показано {len(matched)} из {len(rows)}"
+                if active else f"Оборудование: {len(rows)} шт."))
+
+    def _reload_equipment_keeping(self, equip_id: int):
+        self._all_equipment_rows = list(
+            self.db.get_equipment_by_grp(self.current_grp_id))
+        self._refresh_equipment_tree()
+        if self.home_tree.exists(str(equip_id)):
+            self.home_tree.selection_set(str(equip_id))
+            return next((row for row in self._all_equipment_rows
+                         if row[0] == equip_id), None)
+        return None
 
     def _reset_equipment_filter(self):
         """Снять все фильтры списка оборудования — показать весь состав ГРП."""
@@ -1477,7 +1572,8 @@ class GRPAppPG:
         catalog_parts_toolbar = tk.Frame(self.catalog_parts_card)
         catalog_parts_toolbar.pack(fill=tk.X, pady=(0, 4))
         self._btn(catalog_parts_toolbar, "➕ Добавить запчасть", self._catalog_inline_add_part, color='success', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
-        self._btn(catalog_parts_toolbar, "✏ Редактировать", self._catalog_inline_edit_part, color='warning', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
+        self._btn(catalog_parts_toolbar, "🕒 Срок службы запчасти", self._catalog_inline_edit_part, color='warning', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
+        self._btn(catalog_parts_toolbar, "🗑 Удалить", self._catalog_inline_remove_part, color='danger', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
 
         cpf = tk.Frame(self.catalog_parts_card)
         cpf.pack(fill=tk.BOTH, expand=True)
@@ -1486,7 +1582,8 @@ class GRPAppPG:
         cat_cols = ("№", "Запчасть", "Замен.")
         cat_w = {"№": 45, "Запчасть": 420, "Замен.": 55}
         self.catalog_parts_tree = self._scroll_table(cpf, cat_cols, cat_w,
-                                                     height=6, show_filter=False)
+                                                      height=6)
+
 
         # Выбор строки или двойной клик — показать запчасти модели
         self.catalog_tree.bind('<<TreeviewSelect>>', lambda e: self._catalog_show_parts())
@@ -2146,10 +2243,6 @@ class GRPAppPG:
         self.repairs_tree.configure(style='Repairs.Treeview')
         self.repairs_tree.bind('<<TreeviewSelect>>', self._on_repair_row_select)
         self.repairs_tree.tag_configure('even', background='#FAFAFA')
-        self.repairs_tree.tag_configure('life', background='#E8F5E9',
-                                        foreground='#1B5E20')
-        self.repairs_tree.tag_configure('full', background='#FFF3E0',
-                                        foreground='#E65100')
 
         self.repairs_detail = tk.LabelFrame(
             self.repairs_tab, text="Выбранная запись",
@@ -2157,10 +2250,13 @@ class GRPAppPG:
         self.repairs_detail.pack(fill=tk.X, padx=10, pady=(0, 6))
         self._build_repair_details()
 
-        tk.Label(self.repairs_tab,
-                 text="Кнопка «Экспорт данных» переписывает файл «Замены.xlsx»; "
-                      "записи со сбросом срока подсвечиваются.",
-                 fg="#6c757d", font=("Arial", 9), justify=tk.CENTER).pack(pady=5)
+        self.repairs_hint_label = tk.Label(
+            self.repairs_tab,
+            text="Кнопка «Экспорт данных» переписывает файл «Замены.xlsx»; "
+                 "примечания записей со сбросом срока помечены ⚠.",
+            fg="#6c757d", font=("Arial", 9), justify=tk.CENTER)
+        self.repairs_hint_label.pack(pady=5)
+
 
     def _repairs_status(self, text: str, error: bool = False):
         """Сообщения журнала — в строке состояния, без всплывающих окон."""
@@ -2199,6 +2295,27 @@ class GRPAppPG:
             return 'Фильтр'
         return 'Регулятор'
 
+    def _auto_hours_before(self, equip, replace_date: str):
+        if not equip:
+            return None
+        install = (equipment_card.value(equip, 'install_date')
+                   or (equip[2] if len(equip) > 2 else ''))
+        start = parse_date(install)
+        end = parse_date(replace_date)
+        if start is None or end is None:
+            return None
+        try:
+            hours = float(equipment_card.value(equip, 'assigned_hours') or 0)
+            life = parse_years_strict(
+                equipment_card.value(equip, 'assigned_life')
+                or equipment_card.DEFAULT_ASSIGNED_LIFE, 'срок службы')
+        except (DurationError, ValueError, TypeError):
+            return None
+        if hours <= 0 or life <= 0:
+            return None
+        days = max(0, (end - start).days)
+        return str(int(round(hours * days / (life * DAYS_IN_YEAR))))
+
     def _build_repair_details(self):
         self.repairs_detail_values = {}
         self.repairs_detail_title = tk.Label(
@@ -2234,7 +2351,7 @@ class GRPAppPG:
         if record is None:
             self.repairs_detail_title.config(text="Выберите запись в таблице")
             for cell in self.repairs_detail_values.values():
-                cell.config(text=repair_journal.EMPTY)
+                cell.config(text=repair_journal.EMPTY, fg='#263238')
             return
         if self._repairs_detailed:
             cells = repair_journal.table_cells(record, self._repairs_columns)
@@ -2243,9 +2360,15 @@ class GRPAppPG:
                 dict(zip(repair_journal.BY_GRP_COLUMNS, record)),
                 repair_journal.BY_GRP_COLUMNS)
         self.repairs_detail_title.config(text=f"Запись №{record[0]}")
+        effect = repair_journal.value(record, 'effect', self._repairs_columns)
         for (key, _label, _width), text in zip(
                 repair_journal.TABLE_COLUMNS, cells):
-            self.repairs_detail_values[key].config(text=text)
+            cell = self.repairs_detail_values[key]
+            cell.config(text=text)
+            if key == 'note':
+                color = ('#E65100' if effect == 'equipment'
+                         else '#1B5E20' if effect == 'part' else '#263238')
+                cell.config(fg=color)
 
     def _reset_repair_editor_state(self):
         """Сбросить состояние правки записи."""
@@ -2326,12 +2449,13 @@ class GRPAppPG:
         а поле подсвечивается: молча отфильтровать не тем числом хуже, чем
         показать, что ввод не понят.
         """
+        field = getattr(entry, 'entry', entry)
         text = entry.get().strip()
         if not text:
-            entry.config(bg='white')
+            field.config(bg='white')
             return None
         key = date_key(text)
-        entry.config(bg='white' if key else '#fbeaea')
+        field.config(bg='white' if key else '#fbeaea')
         return key
 
     def _refresh_repairs_view(self):
@@ -2354,12 +2478,7 @@ class GRPAppPG:
                 cells = repair_journal.table_cells(
                     dict(zip(repair_journal.BY_GRP_COLUMNS, row)),
                     repair_journal.BY_GRP_COLUMNS)
-            effect = repair_journal.value(row, 'effect', self._repairs_columns)
             tags = ['even'] if number % 2 == 0 else []
-            if effect == 'equipment':
-                tags.append('full')
-            elif effect == 'part':
-                tags.append('life')
             tree.insert('', tk.END, iid=str(row[0]), values=[number] + cells,
                         tags=tags)
 
@@ -2386,17 +2505,15 @@ class GRPAppPG:
         self._refresh_repairs_view()
 
     def add_replacement(self):
-        """Новая запись открывается отдельным аккуратным окном."""
+        """Новая запись открывается прямо на экране журнала."""
         self._open_repair_dialog()
 
     def _open_repair_dialog(self, record=None):
-        """Отдельное окно записи: работа → оборудование → запчасти.
+        """Встроенная форма записи: работа → оборудование → запчасти.
 
-        Слева таблица «В журнал (что менялось)» с удалением, справа список
-        запчастей в две графы «Оборудование / Запчасть», откуда переносят
-        кнопкой между окнами. Запись создаётся отдельно на каждую перенесённую
-        запчасть; все они относятся к одной работе. Правка меняет только
-        сведения о работе: физическая замена уже выполнена и не повторяется.
+        Слева список запчастей оборудования, справа таблица «В журнал».
+        Новая запись создаётся на каждую перенесённую запчасть; правка меняет
+        только сведения журнала, физическая замена не повторяется.
         """
         if self.current_grp_id is None:
             self._repairs_status("Сначала выберите ГРП", error=True)
@@ -2405,12 +2522,15 @@ class GRPAppPG:
         if grp is None:
             return
         is_edit = record is not None
-        editor = tk.Toplevel(self.root)
-        editor.title(f"Редактирование записи №{record[0]}" if is_edit
-                     else "Новая запись о ремонте")
-        editor.transient(self.root)
-        editor.resizable(False, False)
-        editor.grab_set()
+        self.repairs_table_frame.pack_forget()
+        self.repairs_detail.pack_forget()
+        self.repairs_hint_label.pack_forget()
+        editor = tk.LabelFrame(
+            self.repairs_tab,
+            text=(f"Редактирование записи №{record[0]}" if is_edit
+                  else "Новая запись о ремонте"),
+            font=("Arial", 11, "bold"), padx=10, pady=8)
+        editor.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         rec_cols = repair_journal.RECORD_COLUMNS
         det_cols = repair_journal.DETAILED_COLUMNS
 
@@ -2421,6 +2541,14 @@ class GRPAppPG:
             return repair_journal.value(record, key, det_cols) if is_edit else ''
 
         self._edit_repair_record = record
+
+        def close_editor():
+            editor.destroy()
+            self._edit_repair_record = None
+            self.repairs_table_frame.pack(
+                fill=tk.BOTH, expand=True, padx=10, pady=10)
+            self.repairs_detail.pack(fill=tk.X, padx=10, pady=(0, 6))
+            self.repairs_hint_label.pack(pady=5)
 
         # === 1. Работа: дата, причина, ФИО, документ и примечание ===
         work = tk.LabelFrame(editor, text="1. Работа", font=("Arial", 10, "bold"),
@@ -2453,6 +2581,10 @@ class GRPAppPG:
         wctrl(1, 2, "ФИО:", fio_entry)
         wctrl(2, 0, "Документ — основание:", doc_entry)
         wctrl(2, 2, "Примечание:", note_entry)
+        tk.Label(work, text="Наработка до замены:", font=("Arial", 9)).grid(
+            row=3, column=0, sticky=tk.E, padx=(4, 2), pady=3)
+        auto_hours_label = tk.Label(work, text="—", font=("Arial", 9, "bold"))
+        auto_hours_label.grid(row=3, column=1, sticky=tk.W, pady=3)
 
         # === 2. Оборудование ГРП и перенос запчастей ===
         place = tk.LabelFrame(editor, text="2. Оборудование и запчасти",
@@ -2479,21 +2611,28 @@ class GRPAppPG:
             row=0, column=0, sticky=tk.W)
         eq_combo.grid(row=0, column=1, columnspan=2, sticky=tk.W, pady=(0, 4))
 
-        target = tk.LabelFrame(place, text="В журнал (что менялось)",
+        def refresh_hours():
+            eq = eq_by_name.get(eq_var.get().strip())
+            hours = self._auto_hours_before(eq, self._to_iso_date(date_entry.get()))
+            auto_hours_label.config(text=f'{hours} ч' if hours else '—')
+
+        date_entry.entry.bind('<KeyRelease>', lambda _e: refresh_hours(), add='+')
+
+        source = tk.LabelFrame(place, text="Запчасти оборудования",
                                font=("Arial", 9), padx=5, pady=3)
-        target.grid(row=1, column=0, sticky="nsew", padx=(0, 6))
-        target_tree = self._scroll_table(
-            target, ("Оборудование", "Запчасть"),
+        source.grid(row=1, column=0, sticky="nsew", padx=(0, 6))
+        parts_tree = self._scroll_table(
+            source, ("Оборудование", "Запчасть"),
             {"Оборудование": 180, "Запчасть": 220}, height=6)
 
         move = tk.Frame(place)
         move.grid(row=1, column=1, padx=4)
 
-        source = tk.LabelFrame(place, text="Запчасти оборудования",
+        target = tk.LabelFrame(place, text="В журнал (что менялось)",
                                font=("Arial", 9), padx=5, pady=3)
-        source.grid(row=1, column=2, sticky="nsew", padx=(6, 0))
-        parts_tree = self._scroll_table(
-            source, ("Оборудование", "Запчасть"),
+        target.grid(row=1, column=2, sticky="nsew", padx=(6, 0))
+        target_tree = self._scroll_table(
+            target, ("Оборудование", "Запчасть"),
             {"Оборудование": 180, "Запчасть": 220}, height=6)
 
         parts = {}
@@ -2528,12 +2667,18 @@ class GRPAppPG:
                 if exact:
                     text = exact
                     eq_var.set(exact)
+            if is_edit and selected:
+                for iid in list(target_tree.get_children()):
+                    target_tree.delete(iid)
+                selected.clear()
             load_parts()
+            refresh_hours()
 
         def add_parts():
-            if is_edit:
-                self._repairs_status("В правке записи состав менять нельзя")
-                return
+            if is_edit and selected:
+                for iid in list(target_tree.get_children()):
+                    target_tree.delete(iid)
+                selected.clear()
             for iid in parts_tree.selection():
                 info = parts.get(iid)
                 if not info:
@@ -2546,22 +2691,19 @@ class GRPAppPG:
             self._repairs_status(f"В журнале {len(selected)} запчастей")
 
         def remove_parts():
-            if is_edit:
-                return
             for iid in target_tree.selection():
                 target_tree.delete(iid)
                 selected.pop(iid, None)
             self._repairs_status(f"В журнале {len(selected)} запчастей")
 
-        self._btn(move, "⬅ В журнал", add_parts, color='success',
+        self._btn(move, "➡ В журнал", add_parts, color='success',
                   font_size=9, padx=6).pack(pady=3)
-        self._btn(move, "✖ Убрать", remove_parts, color='danger',
+        self._btn(move, "⬅ Убрать", remove_parts, color='danger',
                   font_size=9, padx=6).pack(pady=3)
         for event in ('<<ComboboxSelected>>', '<Return>', '<FocusOut>'):
             eq_combo.bind(event, choose_eq)
 
         if is_edit:
-            eq_combo.config(state='disabled')
             eq = next((e for e in equipment if str(e[0]) == eq_id_text), None)
             if eq:
                 eq_var.set(eq[1])
@@ -2573,11 +2715,12 @@ class GRPAppPG:
             part_name = (det('part_name') or rec('part_number') or
                          ('полная замена оборудования' if effect == 'equipment'
                           else '—'))
+            eq = eq or (int(eq_id_text) if eq_id_text.isdigit() else None,
+                        eq_var.get(), '', None)
             counter['n'] += 1
             key = f"row{counter['n']}"
             selected[key] = {
-                'eq': eq or (int(eq_id_text) if eq_id_text.isdigit() else None,
-                             eq_var.get(), '', None),
+                'eq': eq,
                 'part_id': int(part_id) if part_id.isdigit() else None,
                 'name': part_name, 'number': rec('part_number'),
                 'effect': effect,
@@ -2587,6 +2730,7 @@ class GRPAppPG:
         elif equipment:
             eq_var.set(equipment[0][1])
             load_parts()
+        refresh_hours()
 
         def save():
             date_input = date_entry.get().strip()
@@ -2595,9 +2739,14 @@ class GRPAppPG:
                 self._repairs_status("Укажите дату ремонта: ДД.ММ.ГГГГ",
                                      error=True)
                 return
-            if not is_edit and not selected:
+            if not selected:
                 self._repairs_status(
-                    "Перенесите хотя бы одну запчасть в таблицу «В журнал»",
+                    "Перенесите запчасть из списка в таблицу «В журнал»",
+                    error=True)
+                return
+            if is_edit and len(selected) != 1:
+                self._repairs_status(
+                    "Для правки выберите одну запчасть в таблице «В журнал»",
                     error=True)
                 return
             reason = reason_entry.get().strip()
@@ -2607,19 +2756,25 @@ class GRPAppPG:
                             'note': note_entry.get().strip()}
             try:
                 if is_edit:
+                    info = next(iter(selected.values()))
+                    if not info['part_id']:
+                        self._repairs_status(
+                            "Выберите запчасть оборудования для записи",
+                            error=True)
+                        return
+                    eq = info['eq']
                     journal = repair_journal.form_values(record, rec_cols)
                     journal.update(journal_text)
-                    data = (iso, rec('part_number') or None,
-                            rec('equipment_type') or None,
-                            rec('model') or None,
-                            rec('manufacturer') or None,
+                    journal['hours_before'] = (self._auto_hours_before(eq, iso)
+                                               or '')
+                    data = (iso, info['number'] or None,
+                            self._equipment_type_by_model(eq[1]), eq[1], None,
                             work_type, reason or None, fio or None)
                     self.db.update_replacement(
                         record[0], *data,
-                        equipment_id=(int(eq_id_text) if eq_id_text.isdigit()
-                                      else None),
-                        part_id=(int(part_id) if part_id.isdigit() else None),
-                        effect=None,
+                        equipment_id=eq[0],
+                        part_id=info['part_id'],
+                        effect='part',
                         extras=repair_journal.extras(journal))
                     saved = 1
                 else:
@@ -2628,6 +2783,9 @@ class GRPAppPG:
                         if info['part_id']:
                             self.db.replace_equipment_part(
                                 eq[0], info['part_id'], iso)
+                        extras = dict(journal_text)
+                        extras['hours_before'] = (self._auto_hours_before(eq, iso)
+                                                  or '')
                         data = (
                             iso, info['number'] or None,
                             self._equipment_type_by_model(eq[1]), eq[1], None,
@@ -2637,15 +2795,15 @@ class GRPAppPG:
                             equipment_id=eq[0] if eq[0] else None,
                             part_id=info['part_id'],
                             effect='part' if info['part_id'] else '',
-                            extras=repair_journal.extras(journal_text))
+                            extras=repair_journal.extras(extras))
                     saved = len(selected)
             except Exception as e:
                 self._repairs_status(f"Ошибка сохранения: {e}", error=True)
                 return
+            close_editor()
             self.load_replacements()
             self.load_home()
             self.sync_excel(silent=True)
-            editor.destroy()
             self._repairs_status(
                 f"Записей сохранено: {saved}. Ремонтный журнал обновлён.")
 
@@ -2653,7 +2811,7 @@ class GRPAppPG:
         buttons.pack(fill=tk.X, pady=(6, 0))
         self._btn(buttons, "💾 Сохранить", save, color='success',
                   font_size=10, padx=18).pack(side=tk.LEFT, padx=6)
-        self._btn(buttons, "✖ Отмена", editor.destroy,
+        self._btn(buttons, "✖ Отмена", close_editor,
                   color='danger', font_size=10, padx=18).pack(side=tk.LEFT, padx=6)
 
         delete_hint = tk.Label(editor, text="", font=("Arial", 8), fg="#c62828")
@@ -2671,16 +2829,14 @@ class GRPAppPG:
                     delete_btn.config(text="✖ Подтвердить удаление")
                     return
                 if self._delete_repair_record(repl_id):
-                    editor.destroy()
+                    close_editor()
 
             delete_btn = self._btn(buttons, "🗑 Удалить запись", ask_delete,
                                    color='danger', font_size=10, padx=12)
             delete_btn.pack(side=tk.LEFT, padx=6)
-        fit_window(editor, self.root, min_width=720, min_height=480,
-                   max_ratio=0.78)
 
     def edit_replacement(self):
-        """Правка выбранной записи — в отдельном окне."""
+        """Правка выбранной записи — во встроенной форме журнала."""
         selected = self.repairs_tree.selection()
         if not selected:
             self._repairs_status("Выберите запись в журнале", error=True)
@@ -2899,6 +3055,8 @@ class GRPAppPG:
             elif kind == 'choice':
                 widget = ttk.Combobox(body, width=32,
                                       values=failure_log.EVENT_TYPES)
+            elif kind == 'date':
+                widget = DateEntry(body, width=34)
             else:
                 widget = tk.Entry(body, width=34)
             text = current.get(key, '')
@@ -3236,33 +3394,8 @@ class GRPAppPG:
             except Exception as e:
                 messagebox.showerror("Ошибка", str(e))
 
-        def remove():
-            if self._is_catalog_grp_name(grp_data[1]):
-                messagebox.showwarning(
-                    "Внимание",
-                    "Каталог оборудования — служебный справочник, "
-                    "удалить его нельзя.")
-                return
-            if not messagebox.askyesno(
-                    "Подтверждение",
-                    f"Удалить ГРП '{grp_data[1]}' (ID={grp_id})?\n"
-                    f"Оборудование и история диагностик будут удалены!"):
-                return
-            try:
-                self.db.delete_grp(grp_id)
-            except Exception as e:
-                messagebox.showerror("Ошибка", f"Не удалось удалить ГРП:\n{e}")
-                return
-            if grp_id == self.current_grp_id:
-                self.clear_current_grp()
-            self.choose_grp()
-            self.statusbar.config(text=f"ГРП '{grp_data[1]}' удалён")
-
         self._btn(btn_frame, "💾 Сохранить", save, color='success',
                   font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
-        if editing:
-            self._btn(btn_frame, "🗑 Удалить ГРП", remove, color='danger',
-                      font_size=10, padx=14).pack(side=tk.LEFT, padx=10)
         self._btn(btn_frame, "✖ Закрыть", self.choose_grp,
                   color='neutral', font_size=10, padx=20).pack(side=tk.LEFT, padx=10)
 
@@ -3325,10 +3458,13 @@ class GRPAppPG:
                  font=("Arial", 13, "bold"), fg="#546E7A", anchor=tk.W).pack(anchor=tk.W)
 
         equipment = self.db.get_equipment_by_grp(grp_id)
+        checks = self.db.get_diagnostic_checks(grp_id)
         rows = [
-            ("Раздел", "1 Сведения о ГРП — паспорт объекта, как он заполнен в карточке"),
-            ("Раздел", "2 Результаты расчёта по форме 6.2"),
+            ("Шаблон", "Технический отчёт, протокол и акт — по файлу «Грп пример отчета.docx»"),
+            ("Раздел 1", "Исходные данные: паспорт, оборудование и давления из диагностики"),
+            ("Разделы 2-4", "Диагностирование, заключение и рекомендации"),
             ("Оборудование", f"{len(equipment)} ед."),
+            ("Проверок", f"{len(checks)}"),
             ("Записей в ремонтном журнале", f"{self.db.count_replacements_by_grp(grp_id)}"),
         ]
         for name, value in rows:
@@ -3409,7 +3545,7 @@ class GRPAppPG:
         tk.Label(filter_frame, text="(ДД.ММ.ГГГГ)", fg="#6c757d",
                  font=("Arial", 8)).pack(side=tk.LEFT, padx=(0, 12))
         for entry in (self.diag_date_from, self.diag_date_to):
-            entry.bind('<KeyRelease>', lambda _e: self._refresh_diagnostics_view())
+            entry.entry.bind('<KeyRelease>', lambda _e: self._refresh_diagnostics_view())
 
         self._btn(filter_frame, "✖ Сбросить фильтр",
                   self._reset_diagnostics_filter, color='neutral',

@@ -14,6 +14,9 @@ if _icon:
     _datas.append(('icon.ico', '.'))
 if os.path.isfile('icon.png'):
     _datas.append(('icon.png', '.'))
+# Шаблон Word-отчёта: без него сборка не сможет заполнить пример данными ГРП.
+if os.path.isfile('Грп пример отчета.docx'):
+    _datas.append(('Грп пример отчета.docx', '.'))
 
 a = Analysis(
     ['main_pg.py'],
@@ -21,14 +24,14 @@ a = Analysis(
     binaries=[],
     datas=_datas,
     hiddenimports=['psycopg2', 'psycopg2.extras', 'psycopg2.pool',
-                   'seed', 'core.embedded_db',
-                   'core.config', 'core.models', 'core.timefmt',
-                   'db.database_pg',
+                    'seed', 'core.embedded_db',
+                    'core.auth', 'core.config', 'core.models', 'core.timefmt',
+                    'db.database_pg',
                    'logic.algorithms', 'logic.documentary_analyzer',
                    'integration.excel_sync', 'integration.pdf_parts_import',
                    'integration.word_report_pg',
-                   'ui.views_pg', 'ui.algorithms_view',
-                   'ui.diagnostics_chart', 'ui.window_utils'],
+                    'ui.views_pg', 'ui.algorithms_view', 'ui.auth_view',
+                    'ui.diagnostics_chart', 'ui.window_utils'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -237,10 +237,26 @@ def main():
         return
     splash.close()
 
+    from db.database_pg import DatabasePG
+    from ui.auth_view import LoginDialog
     from ui.views_pg import GRPAppPG
 
     try:
-        app = GRPAppPG(root)
+        db = DatabasePG(DB_CONFIG)
+        user = LoginDialog.show(root, db)
+    except Exception as exc:  # noqa: BLE001 — показываем понятную инструкцию
+        _log_error('Не удалось открыть окно входа', exc)
+        messagebox.showerror("База данных недоступна",
+                             _db_help(DB_CONFIG) + f"\n\nПричина: {exc}",
+                             parent=root)
+        root.destroy()
+        return
+    if not user:
+        root.destroy()
+        return
+
+    try:
+        app = GRPAppPG(root, db=db, current_user=user)
     except Exception as exc:  # noqa: BLE001 — показываем понятную инструкцию
         # База недоступна: показываем понятную инструкцию вместо трассировки.
         _log_error('Не удалось открыть главное окно', exc)

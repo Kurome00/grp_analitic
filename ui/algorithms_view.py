@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from core import diagnostic_log
-from core.lifetimes import expiry_date
+from core.lifetimes import date_key, expiry_date
 from core.timefmt import month_year_text, years_to_text
 from ui.window_utils import fit_window
 from ui.widgets_calc import (
@@ -145,23 +145,23 @@ def _pick_parts(element):
 
 
 def _last_replacement_on(journal):
-    """Самая поздняя дата замены в журнале ('ГГГГ-ММ-ДД').
+    """Самая поздняя дата замены в журнале в формате 'ГГГГ-ММ-ДД'.
 
-    Журнал замен ведётся по типам оборудования, а не по запчастям, поэтому дата
-    последнего ремонта — единственный ориентир для запчастей без собственной даты
-    установки. Допущение выносится в замечания к расчёту, чтобы пользователь
-    видел, откуда взялась дата.
+    Даты приходят в разных написаниях ('2026-05-21', '07.10.2026', '11.2023'),
+    поэтому сравнение идёт по разобранной дате, а не как строк. Неразбираемые
+    значения пропускаются: из них нельзя получить дату для расчёта.
     """
-    best = None
+    best_key = None
     for record in (journal or {}).values():
         for entry in record.get('entries') or []:
-            value = entry.get('date')
-            if not value:
+            key = date_key(entry.get('date'))
+            if key is None:
                 continue
-            text = str(value).strip()[:10]
-            if len(text) == 10 and (best is None or text > best):
-                best = text
-    return best
+            if best_key is None or key > best_key:
+                best_key = key
+    if best_key is None:
+        return None
+    return f'{best_key[0]:04d}-{best_key[1]:02d}-{best_key[2]:02d}'
 
 
 def _tree_hier(parent, columns, widths, height=8):
@@ -699,7 +699,7 @@ class AlgorithmsWindow:
         if result is None:
             value_label.config(text='—', fg=BAD)
             meta_label.config(text='расчёт не выполнен')
-            note_label.config(text='')
+            note_label.config(text='', fg=SUB)
             recommend.config(text='')
             fit_table(tree, 0)
             self._render_soon_card(number)
@@ -708,7 +708,7 @@ class AlgorithmsWindow:
         if result.error:
             value_label.config(text='—', fg=BAD)
             meta_label.config(text=result.error)
-            note_label.config(text='')
+            note_label.config(text='', fg=SUB)
             recommend.config(text='')
             fit_table(tree, 0)
             self._render_soon_card(number)
@@ -722,7 +722,19 @@ class AlgorithmsWindow:
                  f'Следующее диагностирование: '
                  f'{years_to_text(result.next_diagnosis)} ({diagnosis_date})')
 
-        note_label.config(text='')
+        note_label.config(text='', fg=SUB)
+        affected = [e for e in result.elements if e.used and e.k_fail < 1]
+        if affected:
+            lines = [
+                f'{e.name[:60]}: {e.k_fail_note}; '
+                f'отказов {e.n_fail}, повреждений {e.n_damage}'
+                for e in affected[:3]
+            ]
+            if len(affected) > 3:
+                lines.append(f'и ещё {len(affected) - 3} элемент(ов)')
+            note_label.config(
+                text='Влияние отказов и повреждений:\n' + '\n'.join(lines),
+                fg=WARN)
 
         for element in sorted(result.elements,
                               key=lambda e: (not e.used, e.z_element)):
@@ -928,7 +940,6 @@ class AlgorithmsWindow:
         journal = self._load_journal()
         checks = self._load_checks()
         parts_by_equipment = self._load_parts_by_equipment()
-        grp_renewed = _last_replacement_on(journal)
         payload, warnings = [], []
 
         for row in self.equipment_data:
@@ -944,12 +955,6 @@ class AlgorithmsWindow:
                     equip['repair'] = {'quality': 'poor'}
                 elif record['total']:
                     equip['repair'] = {'quality': 'new'}
-                # Дата последней замены по этому элементу: от неё считается
-                # возраст заменяемых запчастей без собственной даты установки.
-                equip['replaced_on'] = (_last_replacement_on({'x': record})
-                                        or grp_renewed)
-            else:
-                equip['replaced_on'] = grp_renewed
             payload.append(equip)
 
         critical = [e for e in payload if classify_critical(e['name'])]
@@ -987,13 +992,6 @@ class AlgorithmsWindow:
                 warnings.append(
                     f'Записи журнала замен найдены только для {covered} из '
                     f'{len(payload)} элементов (сопоставление по типу оборудования).')
-        dated = sum(1 for e in payload for d in (e.get('details') or [])
-                    if d.get('is_replaceable') and not d.get('install_date'))
-        if dated and grp_renewed:
-            warnings.append(
-                f'У {dated} заменяемых запчастей не указана дата установки — принята '
-                f'дата последней замены по ГРП ({grp_renewed}). Укажите дату в '
-                f'вкладке «Запчасти», если запчасть менялась отдельно.')
         return payload, warnings
 
     def _load_checks(self):

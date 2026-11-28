@@ -3,8 +3,8 @@
 Одно описание на трёх потребителей сразу — графы таблицы «Ремонтный журнал»,
 поля записи и чтение строки выборки из базы. Порядок граф задан заказчиком:
 сначала номер записи, дата ремонта и оборудование, потом место работы (номер
-по схеме) и что именно заменено, причина, отметка о влиянии на срок службы,
-документ-основание, ответственный, вид работ и примечание.
+по схеме) и что именно заменено, причина, документ-основание, ответственный,
+вид работ и примечание. Записи со сбросом срока помечаются в примечании.
 
 Наработка до ремонта и остаточный ресурс после него по-прежнему хранятся в
 записи (прежние индексы колонок менять нельзя), но в журнале не показываются.
@@ -37,7 +37,6 @@ TABLE_COLUMNS = (
     ('scheme_number', 'Номер по схеме', 100),
     ('part', 'Запчасть', 200),
     ('reason', 'Причина ремонта', 180),
-    ('life_effect', 'Влияет на срок службы', 150),
     ('document', 'Документ-основание', 140),
     ('supervisor', 'ФИО ответственного', 130),
     ('work_type', 'Вид работ', 120),
@@ -165,26 +164,16 @@ def date_text(value) -> str:
 
 
 def part_cell(source, columns: Sequence[str] = DETAILED_COLUMNS) -> str:
-    """Что заменено: название запчасти и её обозначение.
-
-    Название берётся из справочника запчастей (привязка part_id), обозначение —
-    из самой записи журнала: у записи без привязки название взять негде, и
-    тогда видно только обозначение.
-    """
-    name = value(source, 'part_name', columns)
-    number = value(source, 'part_number', columns)
-    if name and number and name != number:
-        return f'{name} · {number}'
-    return name or number
+    """Что заменено: название запчасти из справочника."""
+    return value(source, 'part_name', columns) or EMPTY
 
 
 def table_cells(source, columns: Sequence[str] = DETAILED_COLUMNS) -> list:
     """Значения граф журнала в порядке TABLE_COLUMNS (без ведущей «№»).
 
-    Графа «Запчасть» собирается из названия и обозначения, «Оборудование» —
-    из привязанной единицы (или из модели старой записи), «Влияет на срок
-    службы» — из effect замены; дата приводится к виду «ДД.ММ.ГГГГ».
-    Остальные показываются как записаны. Незаполненная графа — прочерк.
+    Графа «Запчасть» берётся из названия, «Оборудование» — из привязанной
+    единицы (или из модели старой записи), дата приводится к «ДД.ММ.ГГГГ».
+    Примечание записи со сбросом срока помечается знаком ⚠.
     """
     shown = {}
     for key, _label, _width in TABLE_COLUMNS:
@@ -195,9 +184,13 @@ def table_cells(source, columns: Sequence[str] = DETAILED_COLUMNS) -> list:
         elif key == 'equipment':
             shown[key] = (value(source, 'equipment_name', columns)
                           or value(source, 'model', columns))
-        elif key == 'life_effect':
+        elif key == 'note':
+            text = value(source, key, columns)
             effect = value(source, 'effect', columns)
-            shown[key] = 'Да' if effect in ('part', 'equipment') else ''
+            if effect in ('part', 'equipment'):
+                shown[key] = f'⚠ {text}' if text else '⚠ сброс срока'
+            else:
+                shown[key] = text
         else:
             shown[key] = value(source, key, columns)
     return [shown[key] or EMPTY for key, _label, _width in TABLE_COLUMNS]

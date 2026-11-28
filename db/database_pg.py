@@ -4,6 +4,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 import psycopg2
 from psycopg2 import pool as pg_pool
 
+from core.auth import hash_password, normalize_username, verify_password
 from core.config import DB_CONFIG, REPLACEABLE_NORM_YEARS, part_norm
 from core.grp_passport import BASE_COLUMNS, COLUMNS, PASSPORT_COLUMNS, ROW_COLUMNS
 from core.equipment_card import DETAIL_COLUMNS as CARD_COLUMNS
@@ -360,7 +361,65 @@ class DatabasePG:
                     ON diagnostic_checks(grp_id);
             ''')
 
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS users (
+                    id SERIAL PRIMARY KEY,
+                    name VARCHAR(255) NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+
             print("✅ База данных PostgreSQL инициализирована!")
+
+    # === МЕТОДЫ ДЛЯ РАБОТЫ С ПОЛЬЗОВАТЕЛЯМИ ===
+
+    def list_users(self) -> List[Tuple[int, str]]:
+        """Список учётных записей: (id, нормализованный логин)."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT id, name FROM users ORDER BY name')
+            return cursor.fetchall()
+
+    def add_user(self, username: str, password: str) -> bool:
+        """Создать пользователя; False — логин занят или данные пустые."""
+        name = normalize_username(username)
+        if not name or not password:
+            return False
+        encoded = hash_password(password)
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'INSERT INTO users (name, password_hash) VALUES (%s, %s) '
+                'ON CONFLICT (name) DO NOTHING', (name, encoded))
+            return cursor.rowcount > 0
+
+    def authenticate_user(self, username: str, password: str) -> Optional[str]:
+        """Проверить логин и пароль; вернуть логин или None."""
+        name = normalize_username(username)
+        if not name or not password:
+            return None
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'SELECT password_hash FROM users WHERE name = %s', (name,))
+            row = cursor.fetchone()
+        if not row or not verify_password(password, row[0]):
+            return None
+        return name
+
+    def change_password(self, username: str, password: str) -> bool:
+        """Задать новый пароль пользователю; False — записи нет."""
+        name = normalize_username(username)
+        if not name or not password:
+            return False
+        encoded = hash_password(password)
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'UPDATE users SET password_hash = %s WHERE name = %s',
+                (encoded, name))
+            return cursor.rowcount > 0
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С ГРП ===
 

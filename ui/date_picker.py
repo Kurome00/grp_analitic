@@ -10,6 +10,7 @@
 а ``grid``/``pack`` размещают всю пару «поле + кнопка».
 """
 import calendar
+import re
 import tkinter as tk
 from datetime import date
 
@@ -308,6 +309,54 @@ class DateEntry(tk.Frame):
             font=('Segoe UI Emoji', 9), cursor='hand2', padx=3, takefocus=0)
         self.button.pack(side=tk.LEFT, padx=(3, 0))
         self._popup = None
+        initial = self.entry.get()
+        if initial and self._mask(initial) != initial:
+            self.insert(0, initial)
+        self.entry.bind('<KeyPress>', self._on_key_press, add='+')
+
+    @staticmethod
+    def _mask(text: str) -> str:
+        value = str(text or '').strip()
+        full = re.match(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$', value)
+        if full:
+            return f'{int(full.group(3)):02d}.{int(full.group(2)):02d}.{full.group(1)}'
+        month = re.match(r'^(\d{4})[-/.](\d{1,2})$', value)
+        if month:
+            return f'{int(month.group(2)):02d}.{month.group(1)}'
+        short = re.match(r'^(\d{1,2})[-/.](\d{4})$', value)
+        if short:
+            return f'{int(short.group(1)):02d}.{short.group(2)}'
+        digits = re.sub(r'\D', '', value)[:8]
+        if len(digits) <= 2:
+            return digits
+        if len(digits) <= 4:
+            return f'{digits[:2]}.{digits[2:]}'
+        return f'{digits[:2]}.{digits[2:4]}.{digits[4:]}'
+
+    def _on_key_press(self, event):
+        if event.state & 0x0004:
+            return
+        if event.keysym in ('BackSpace', 'Delete', 'Home', 'End', 'Left',
+                            'Right', 'Tab', 'Return', 'Escape', 'Up', 'Down',
+                            'Prior', 'Next'):
+            return
+        if event.char and (event.char.isdigit() or event.char == '.'):
+            self.insert(tk.INSERT, event.char)
+            return 'break'
+        if event.char:
+            return 'break'
+
+    def insert(self, index, text):
+        current = self.entry.get()
+        try:
+            position = self.entry.index(index)
+        except (tk.TclError, ValueError):
+            position = len(current)
+        combined = current[:position] + str(text) + current[position:]
+        masked = self._mask(combined)
+        self.entry.delete(0, tk.END)
+        self.entry.insert(0, masked)
+        self.entry.icursor(tk.END)
 
     def open_calendar(self):
         """Открыть календарь; повторное нажатие на кнопку закрывает его."""

@@ -14,8 +14,10 @@
 поэтому числа в отчёте не могут разойтись с тем, что пользователь видит в
 окне расчёта.
 """
+import os
+from copy import deepcopy
 from datetime import date, datetime
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from docx import Document
 from docx.enum.section import WD_ORIENT, WD_SECTION
@@ -25,9 +27,11 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from core import diagnostic_log, equipment_card, failure_log, grp_passport
+from core.config import PROJECT_ROOT, resource_path
 from core.grp_passport import report_rows
 from core.lifetimes import expiry_date, parse_date
-from core.timefmt import month_year_text
+from core.timefmt import month_year_text, parse_years, years_to_text
 from logic.algorithms import (
     DAMAGE_MARKERS,
     FAILURE_MARKERS,
@@ -52,6 +56,9 @@ REPORT_META = {
     'report_title': 'о результатах расчёта остаточного ресурса\n'
                     'оборудования газорегуляторного пункта',
 }
+
+# Шаблон отчёта: готовый файл примера, который заполняется данными ГРП.
+REPORT_TEMPLATE = 'Грп пример отчета.docx'
 
 # Цветовая схема
 INK = (0, 0, 0)
@@ -688,6 +695,298 @@ def form62_rows(result, params: AlgorithmParams = None,
 
 
 # ---------------------------------------------------------------------------
+# Заполнение шаблона «Грп пример отчета.docx»
+# ---------------------------------------------------------------------------
+
+def _template_path() -> str:
+    """Путь к шаблону отчёта и в исходниках, и в сборке PyInstaller."""
+    candidates = (resource_path(REPORT_TEMPLATE),
+                  os.path.join(PROJECT_ROOT, REPORT_TEMPLATE))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    raise FileNotFoundError(f'Не найден шаблон отчёта: {candidates[-1]}')
+
+
+def _safe_rows(db, method: str, grp_id: int) -> list:
+    """Выборка, которой может не быть в упрощённом db теста."""
+    getter = getattr(db, method, None)
+    if getter is None:
+        return []
+    try:
+        return getter(grp_id) or []
+    except Exception:  # noqa: BLE001 — отчёт не должен падать из-за журнала
+        return []
+
+
+def _paragraphs(doc) -> Iterator:
+    """Все абзацы документа, включая ячейки таблиц и вложенные таблицы."""
+    def from_cell(cell):
+        for par in cell.paragraphs:
+            yield par
+        for table in cell.tables:
+            for row in table.rows:
+                for nested in row.cells:
+                    yield from from_cell(nested)
+
+    for par in doc.paragraphs:
+        yield par
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                yield from from_cell(cell)
+
+
+def _replace_in_paragraph(paragraph, old, new) -> bool:
+    """Заменить подстроку в абзаце, даже если она разрезана на фрагменты.
+
+    Текст примера разбит на фрагменты ради подчёркиваний и кавычек, поэтому
+    простой проход по runs пропускает часть подстановок. Здесь подстрока
+    ищется во всём тексте абзаца, а новый текст попадает в первый затронутый
+    фрагмент: остальные фрагменты сохраняют свой шрифт и начертание.
+    """
+    if not old:
+        return False
+    runs = paragraph.runs
+    if not runs:
+        return False
+    changed = False
+    start = 0
+    while True:
+        text = ''.join(run.text for run in runs)
+        pos = text.find(old, start)
+        if pos < 0:
+            break
+        end = pos + len(old)
+        cursor = 0
+        spans = []
+        for run in runs:
+            spans.append((cursor, cursor + len(run.text), run))
+            cursor += len(run.text)
+        first = last = None
+        for index, (left, right, _run) in enumerate(spans):
+            if right <= pos:
+                continue
+            if left >= end:
+                break
+            if first is None:
+                first = index
+            last = index
+        if first is None:
+            break
+        left, _right, run = spans[first]
+        prefix = run.text[:pos - left]
+        _left, right, tail_run = spans[last]
+        suffix = tail_run.text[end - _left:]
+        if first == last:
+            run.text = prefix + new + suffix
+        else:
+            run.text = prefix + new
+            for index in range(first + 1, last):
+                runs[index].text = ''
+            tail_run.text = suffix
+        changed = True
+        start = pos + len(new)
+    return changed
+
+
+def _set_cell(cell, value):
+    """Заменить текст ячейки, сохранив шрифт и выравнивание образца."""
+    text = EMPTY if value is None or str(value) == '' else str(value)
+    paragraph = cell.paragraphs[0]
+    if paragraph.runs:
+        paragraph.runs[0].text = text
+        for run in paragraph.runs[1:]:
+            run.text = ''
+    else:
+        paragraph.add_run(text)
+    for extra in cell.paragraphs[1:]:
+        extra._element.getparent().remove(extra._element)
+
+
+def _fill_table(table, rows):
+    """Заполнить таблицу примера данными, сохраняя оформление её строк.
+
+    Строки шаблона копируются целиком (вместо add_row): иначе новые строки
+    теряют кегль 14 и выравнивание по ширине, и документ перестаёт выглядеть
+    как пример. Последняя строка примера служит образцом — в ней нет
+    многострочных ячеек, как в шапке и в первой строке приборов.
+    """
+    if len(table.rows) < 2:
+        return
+    columns = len(table.columns)
+    sample = deepcopy(table.rows[-1]._tr)
+    for row in list(table.rows[1:]):
+        row._element.getparent().remove(row._element)
+    if not rows:
+        rows = [[EMPTY] * columns]
+    for values in rows:
+        table._tbl.append(deepcopy(sample))
+        for index, cell in enumerate(table.rows[-1].cells):
+            _set_cell(cell, values[index] if index < len(values) else EMPTY)
+
+
+def _paragraph(doc, prefix):
+    """Первый абзац, начинающийся с заданного текста."""
+    for par in doc.paragraphs:
+        if par.text.strip().startswith(prefix):
+            return par
+    return None
+
+
+def _set_paragraph(doc, prefix, text):
+    """Заменить абзац целиком, сохранив форматирование его первого фрагмента."""
+    par = _paragraph(doc, prefix)
+    if par is None:
+        return
+    if par.runs:
+        par.runs[0].text = text
+        for run in par.runs[1:]:
+            run.text = ''
+    else:
+        par.add_run(text)
+
+
+def _replace_fragment(doc, prefix, old, new):
+    """Заменить часть текста в абзаце с заданным началом."""
+    par = _paragraph(doc, prefix)
+    if par is not None:
+        _replace_in_paragraph(par, old, new)
+
+
+def _set_after_paragraph(doc, prefix, text):
+    """Заменить абзац сразу после заданного (в примере там многоточие)."""
+    paragraphs = doc.paragraphs
+    for index, par in enumerate(paragraphs):
+        if par.text.strip().startswith(prefix):
+            if index + 1 >= len(paragraphs):
+                return
+            target = paragraphs[index + 1]
+            if target.runs:
+                target.runs[0].text = text
+                for run in target.runs[1:]:
+                    run.text = ''
+            else:
+                target.add_run(text)
+            return
+
+
+def _replace_text(doc, old, new):
+    """Заменить текст во всех фрагментах шаблона, не трогая разметку."""
+    if not old or old == new:
+        return
+    for par in _paragraphs(doc):
+        _replace_in_paragraph(par, old, new)
+
+
+def _years_word(years: int) -> str:
+    """год/года/лет по числу лет."""
+    if years % 10 == 1 and years % 100 != 11:
+        return 'год'
+    if 2 <= years % 10 <= 4 and not (12 <= years % 100 <= 14):
+        return 'года'
+    return 'лет'
+
+
+def _lines_word(count: int) -> str:
+    """линия/линии/линий по числу линий редуцирования."""
+    if count % 10 == 1 and count % 100 != 11:
+        return 'линия'
+    if 2 <= count % 10 <= 4 and not (12 <= count % 100 <= 14):
+        return 'линии'
+    return 'линий'
+
+
+def _whole_years(start, end) -> Optional[float]:
+    """Целое число лет между датой из паспорта и датой отчёта."""
+    first = parse_date(start)
+    if first is None:
+        return None
+    return max(0, (end - first).days // 365)
+
+
+def _years_text(years: Optional[float]) -> str:
+    if years is None:
+        return EMPTY
+    value = int(years)
+    return f'{value} {_years_word(value)}'
+
+
+def _life_text(raw) -> str:
+    """Срок службы из паспорта: «20», «20 лет» → «20 лет»."""
+    text = str(raw or '').strip()
+    if not text:
+        return EMPTY
+    years = parse_years(text)
+    if not years:
+        return EMPTY
+    return _years_text(years) if years is not None else text
+
+
+def _check_value(checks, parameter: str) -> str:
+    """Фактическое значение проверки по названию параметра."""
+    for row in checks:
+        name = str(diagnostic_log.value(row, 'parameter') or '')
+        if parameter.lower() in name.lower():
+            value = (diagnostic_log.value(row, 'fact_min')
+                     or diagnostic_log.value(row, 'mode'))
+            if value:
+                return str(value)
+    return EMPTY
+
+
+def _mpa(value: str) -> str:
+    """Значение давления в МПа: кПа из журнала приводится к МПа."""
+    if not value or value == EMPTY:
+        return EMPTY
+    try:
+        number = float(str(value).replace(',', '.'))
+    except ValueError:
+        return value
+    if number > 10:
+        number /= 1000
+    return f'{number:.2f}'.rstrip('0').rstrip('.').replace('.', ',')
+
+
+def _latest_check_date(checks, fallback: date) -> date:
+    """Дата отчёта — самая поздняя дата диагностики, иначе день сборки.
+
+    Записи приходят в порядке таблицы, а не по дате: первая попавшаяся
+    проверка может быть старее остальных, и отчёт получился бы про прошлое.
+    """
+    dates = [found for found in
+             (parse_date(diagnostic_log.value(row, 'check_date'))
+              for row in checks) if found is not None]
+    return max(dates) if dates else fallback
+
+
+def _diagnosis_category(checks) -> str:
+    """Категория состояния по результатам внесённых проверок."""
+    bad = sum(1 for row in checks
+              if diagnostic_log.value(row, 'result') == diagnostic_log.RESULT_DEVIATION)
+    return 'исправное состояние' if not bad else 'состояние с отклонениями параметров'
+
+
+def _measurement_rows(checks) -> List[List[str]]:
+    """Средства измерений по журналу диагностики.
+
+    Отдельного справочника приборов в базе нет, поэтому в таблицу примера
+    попадают проверяемый параметр и оборудование, на котором он измерялся;
+    примечание проверки используется как заводской номер, если он там есть.
+    """
+    rows = []
+    for row in checks:
+        parameter = diagnostic_log.value(row, 'parameter') or EMPTY
+        equipment = diagnostic_log.value(row, 'equipment') or EMPTY
+        note = diagnostic_log.value(row, 'note') or EMPTY
+        name = '\n'.join(part for part in (parameter, equipment) if part != EMPTY)
+        rows.append([name or EMPTY, note, EMPTY])
+        if len(rows) == 5:
+            break
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # Отчёт
 # ---------------------------------------------------------------------------
 
@@ -710,55 +1009,131 @@ def generate_grp_docx(db, grp_id: int, grp_name: str, filename: str = None,
         params = AlgorithmParams()
 
     equipment_rows = db.get_equipment_by_grp(grp_id) or []
+    checks = _safe_rows(db, 'get_diagnostic_checks', grp_id)
+    failures = _safe_rows(db, 'get_failures_by_grp', grp_id)
+    replacements = _safe_rows(db, 'get_replacements_by_grp', grp_id)
     journal = _load_journal(db, grp_id)
     results = calculate_all_algorithms(
         _calc_inputs(db, grp_id, equipment_rows, journal), params=params)
+    result = results.get(PRIMARY_ALGORITHM)
 
-    doc = Document()
-    _setup_styles(doc)
+    report_date = _latest_check_date(checks, generated_at.date())
+    date_text = report_date.strftime('%d.%m.%Y')
+    next_date = None
+    if _usable(result) and result.next_diagnosis is not None:
+        next_date = expiry_date(result.next_diagnosis, report_date)
+    next_text = next_date.strftime('%d.%m.%Y') if next_date else EMPTY
+    residual = 'не рассчитан (нет данных)'
+    if _usable(result) and result.result is not None:
+        residual = '0 лет' if result.result == 0 else years_to_text(result.result)
 
-    # --- Титульный лист ---------------------------------------------------
-    _title_page(doc, grp_name, grp_id, generated_at)
+    object_name = grp_passport.text(grp, 'type') or grp_name or f'ГРП №{grp_id}'
+    address = grp_passport.text(grp, 'address')
+    object_full = f'{object_name}, {address}' if address else object_name
+    reg = grp_passport.text(grp, 'reg_number') or EMPTY
+    accept_date = grp_passport.text(grp, 'accept_date') or EMPTY
+    commission_date = grp_passport.text(grp, 'commission_date') or EMPTY
+    lines = int(grp_passport.value(grp, 'lines_count') or 0)
+    lines_text = f'{lines} {_lines_word(lines)}' if lines else EMPTY
+    actual_years = _whole_years(commission_date or accept_date, report_date)
+    design = grp_passport.value(grp, 'design_life')
+    if not design and equipment_rows:
+        design = equipment_card.value(equipment_rows[0], 'assigned_life')
+    category = _diagnosis_category(checks)
 
-    # Разрыв раздела сам начинает новую страницу — лишний разрыв страницы
-    # здесь создавал бы пустой лист.
-    body_section = doc.add_section(WD_SECTION.NEW_PAGE)
-    _setup_section(body_section)
-    _page_footer(body_section)
+    doc = Document(_template_path())
 
-    # --- 1. Сведения о ГРП -------------------------------------------------
-    _section_title(doc, '1 СВЕДЕНИЯ О ГРП')
-    _table_caption(doc, 1, 'Сведения о газорегуляторном пункте')
-    _build_table(doc, ['Показатель', 'Значение'], report_rows(grp),
-                 widths=[7.0, 9.5],
-                 aligns=[WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.LEFT],
-                 size=11)
-    _body(doc, '', indent=False, space_after=6)
+    # Подстановка данных вместо реквизитов объекта из примера.
+    _replace_text(doc, 'ШРП №6, г. Слоним, ул. 1-й Переезд', object_full)
+    _replace_text(doc, '29-53-0930-ШРП', reg)
+    _replace_text(doc, 'ШРП №6', object_name)
+    _replace_text(doc, 'г. Слоним, ул. 1-й Переезд', address or EMPTY)
+    _replace_text(doc, '25.09.2027', next_text)
+    _replace_text(doc, '25.09.2026', date_text)
+    _replace_text(doc, '14.04.2007', commission_date or accept_date or EMPTY)
+    _replace_text(doc, 'Слонимгаз', REPORT_META['organization'])
 
-    # --- 2. Форма 6.2 ------------------------------------------------------
-    _section_title(doc, '2 РЕЗУЛЬТАТЫ РАСЧЁТА ОСТАТОЧНОГО РЕСУРСА')
-    _body(doc, 'Результаты расчёта приведены по форме 6.2. Остаточный ресурс '
-               'ГРП определён по слабому звену — минимальному ресурсу среди '
-               'критических элементов.', space_after=6)
+    title = _paragraph(doc, 'ТЕХНИЧЕСКИЙ ОТЧЕТ')
+    if title is not None and title.runs:
+        title.runs[0].text = (f'ТЕХНИЧЕСКИЙ ОТЧЕТ № {report_date.year} '
+                              f'от {date_text}')
+    _set_paragraph(doc, 'Гродно', f'{REPORT_META["city"]} {report_date.year}')
 
-    for index, number in enumerate(FORM62_ALGORITHMS, start=1):
-        result = results.get(number)
-        doc.add_heading(f'2.{index} Результаты расчёта', level=2)
-        if not _usable(result):
-            _note(doc, 'Расчёт не выполнен: '
-                       f'{result.error if result else "расчёт не выполнен"}.',
-                  color=RED)
-        _table_caption(doc, 1 + index, 'Результаты расчёта остаточного ресурса')
-        _build_table(doc, list(FORM62_HEADERS),
-                     form62_rows(result, params, generated_at),
-                     widths=[5.5, 2.6, 2.0, 1.4, 5.0],
-                     aligns=[WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.CENTER,
-                             WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.CENTER,
-                             WD_ALIGN_PARAGRAPH.LEFT],
-                     size=9)
-        _body(doc, '', indent=False, space_after=6)
+    # Таблица 1 примера — исходные данные объекта.
+    _fill_table(doc.tables[0], [
+        ['1.', 'Тип объекта', object_name],
+        ['2.', 'Строительно-монтажная организация',
+         grp_passport.text(grp, 'manufacturer') or REPORT_META['organization']],
+        ['3.', 'Дата приемки комиссией', accept_date],
+        ['4.', 'Дата ввода в эксплуатацию', commission_date],
+        ['5.', 'Входное давление, МПа',
+         _mpa(_check_value(checks, 'Давление на входе'))],
+        ['6.', 'Выходное давление, МПа',
+         _mpa(_check_value(checks, 'Давление на выходе'))],
+        ['7.', 'Сведения о ремонте с применением сварки',
+         'имеются' if replacements else EMPTY],
+    ])
 
-    _signatures(doc, generated_at)
+    # Таблица 2 примера — состав оборудования с размерами из примечания.
+    _fill_table(doc.tables[1], [
+        [str(index), equipment_card.value(row, 'name') or EMPTY,
+         equipment_card.value(row, 'note') or EMPTY]
+        for index, row in enumerate(equipment_rows, start=1)
+    ] or [[EMPTY, 'Оборудование не заполнено', EMPTY]])
+
+    # Таблица 3 примера — средства измерений из журнала диагностики.
+    _fill_table(doc.tables[2], _measurement_rows(checks)
+                or [['Сведения не заполнены', EMPTY, EMPTY]])
+
+    # Таблица 1 акта — сроки эксплуатации объекта.
+    _fill_table(doc.tables[3], [
+        ['Тип объекта', object_name],
+        ['Количество линий редуцирования', lines_text],
+        ['Фактический срок эксплуатации', _years_text(actual_years)],
+        ['Продолжительность эксплуатации, указанная в проектной документации',
+         _life_text(design)],
+    ])
+
+    # Таблица 2 акта — назначенный и фактический срок каждой единицы.
+    _fill_table(doc.tables[4], [
+        [str(index),
+         f'{equipment_card.value(row, "name") or EMPTY} '
+         f'({equipment_card.value(row, "scheme_number")})'
+         if equipment_card.value(row, 'scheme_number')
+         else equipment_card.value(row, 'name') or EMPTY,
+         _life_text(equipment_card.norm_life(
+             equipment_card.value(row, 'assigned_life'))),
+         _years_text(_whole_years(equipment_card.value(row, 'install_date'),
+                                  report_date))]
+        for index, row in enumerate(equipment_rows, start=1)
+    ] or [[EMPTY, 'Оборудование не заполнено', EMPTY, EMPTY]])
+
+    # Текстовые выводы шаблона: меняются только данные, а не разметка и
+    # начертание готового документа.
+    _replace_fragment(doc, '4. По результатам технического диагностирования',
+                      'категория исправное состояние', f'категория {category}')
+    _replace_fragment(doc, 'Пригодно к дальнейшей эксплуатации',
+                      'сроком (см. вывод акта технического диагностирования) до',
+                      'сроком до')
+    _replace_fragment(doc, 'Основание:',
+                      'диагностирования ШРП с',
+                      f'диагностирования {object_name} с')
+    _replace_fragment(doc, f'- {object_name}',
+                      f'{object_name} введено в эксплуатацию',
+                      f'объект {object_name} введён в эксплуатацию')
+    _replace_fragment(doc, '- сведения о неисправностях',
+                      'сведения о неисправностях и проведенных ремонтах '
+                      'отсутствуют',
+                      'сведения о неисправностях и проведенных ремонтах: '
+                      f'{len(failures)} записей, {len(replacements)} замен.')
+    _replace_fragment(doc, '1. Расчет остаточного ресурса оборудования',
+                      'оборудования ШРП', f'оборудования {object_name}')
+    conclusion = f'Остаточный ресурс ГРП — {residual}'
+    if next_text != EMPTY:
+        conclusion += ('; рекомендуемая дата следующего диагностирования — '
+                       f'{next_text}')
+    _set_after_paragraph(doc, '2. Остаточный срок оборудования',
+                         conclusion + '.')
 
     if not filename:
         filename = f'Отчёт_ГРП_{grp_id}_{generated_at:%Y%m%d}.docx'
