@@ -204,6 +204,16 @@ EXAMPLES = [
              "Текущий ремонт", "Замена мембраны — расходной запчасти, срок менее года",
              "Волков В.В."),
         ],
+        "diagnostics": [
+            {"check_date": "2025-05-20", "equipment": "Регулятор давления газа комбинированный КРОН-150",
+             "parameter": "Давление на выходе", "mode": "300", "tolerance_min": "280",
+             "tolerance_max": "320", "fact_min": "290", "fact_max": "315",
+             "result": "норма", "note": "Плановая проверка"},
+            {"check_date": "2026-04-15", "equipment": "Клапан предохранительный сбросной ПСК-25",
+             "parameter": "Давление срабатывания ПСК", "mode": "450", "tolerance_min": "430",
+             "tolerance_max": "470", "fact_min": "440", "fact_max": "460",
+             "result": "норма", "note": "Сработал в пределах допуска"},
+        ],
     },
     {
         "type": "Сценарий №2 — ГРП 2012 г.: ресурс запчастей менее года",
@@ -229,6 +239,12 @@ EXAMPLES = [
             ("2025-09-12", "", "Регулятор", "РГП-50", "АО «Газмаш»",
              "Текущий ремонт", "Замена седла и прокладки", "Волков В.В."),
         ],
+        "diagnostics": [
+            {"check_date": "2026-02-10", "equipment": "Регулятор давления газа прямоточный комбинированный РГП-50",
+             "parameter": "Давление на выходе", "mode": "300", "tolerance_min": "280",
+             "tolerance_max": "320", "fact_min": "275", "fact_max": "318",
+             "result": "отклонение от нормы", "note": "Факт мин ниже допуска, требуется настройка"},
+        ],
     },
     {
         "type": "Сценарий №3 — ГРП 2016 г.: ресурс запчастей в норме",
@@ -253,6 +269,16 @@ EXAMPLES = [
             ("2025-08-19", "", "Регулятор", "РГП-32", "ООО «Газпроммаш»",
              "Текущий ремонт", "Замена мембраны и прокладки", "Волков В.В."),
         ],
+        "diagnostics": [
+            {"check_date": "2026-06-05", "equipment": "Регулятор давления комбинированный РДК-50",
+             "parameter": "Настройка регулятора давления", "mode": "250", "tolerance_min": "240",
+             "tolerance_max": "260", "fact_min": "245", "fact_max": "255",
+             "result": "норма", "note": ""},
+            {"check_date": "2026-06-05", "equipment": "Клапан предохранительный запорный прямоточный ПЗКП-32",
+             "parameter": "Давление срабатывания ПЗК", "mode": "500", "tolerance_min": "480",
+             "tolerance_max": "520", "fact_min": "490", "fact_max": "510",
+             "result": "норма", "note": "Проверка после ремонта"},
+        ],
     },
     {
         "type": "Сценарий №4 — ГРП 2021 г.: замены запчастей недавние",
@@ -276,6 +302,12 @@ EXAMPLES = [
              "Текущий ремонт", "Замена клапана и пружины", "Морозов М.М."),
             ("2026-07-14", "", "Регулятор", "РДГПК-50М", "ООО «Газпроммаш»",
              "Текущий ремонт", "Замена мембраны и фильтра", "Морозов М.М."),
+        ],
+        "diagnostics": [
+            {"check_date": "2026-08-20", "equipment": "Регулятор давления газа с предохранительным клапаном РДГПК-50М",
+             "parameter": "Давление на выходе", "mode": "300", "tolerance_min": "290",
+             "tolerance_max": "310", "fact_min": "295", "fact_max": "305",
+             "result": "норма", "note": "Плановая диагностика"},
         ],
     },
 ]
@@ -644,10 +676,13 @@ def seed_examples(reset: bool = False):
 
         for rec in ex.get("journal") or []:
             db.add_replacement(grp_id, *rec)
+        for check in ex.get("diagnostics") or []:
+            db.add_diagnostic_check(grp_id, check)
         created += 1
         print(f"[+] Создан сценарий: «{grp_type}» (ID={grp_id}, "
               f"единиц: {len(ex['equipment'])}, дат замен: {dated}, "
-              f"записей журнала: {len(ex.get('journal') or [])})")
+              f"записей журнала: {len(ex.get('journal') or [])}, "
+              f"проверок диагностики: {len(ex.get('diagnostics') or [])})")
 
     if created or kept:
         print(f"[ok] Сценарии: создано — {created}, уже было — {kept}")
@@ -658,8 +693,7 @@ def main():
     ensure_tables()
     seed_parts()
     align_part_norms()
-    if "--demo" in sys.argv:
-        seed_examples(reset="--reset-demo" in sys.argv)
+    seed_examples(reset="--reset-demo" in sys.argv)
     print("[ok] seed завершён")
 
 

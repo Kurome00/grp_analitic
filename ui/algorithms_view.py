@@ -591,8 +591,8 @@ class AlgorithmsWindow:
 
         self.soon_trees[number] = _tree_hier(
             box,
-            columns=('Категория', 'Норма', 'Возраст', 'Осталось', 'Истекает'),
-            widths={'Категория': 150, 'Норма': 85, 'Возраст': 95, 'Осталось': 115,
+            columns=('№', 'Категория', 'Норма', 'Возраст', 'Осталось', 'Истекает'),
+            widths={'№': 55, 'Категория': 145, 'Норма': 85, 'Возраст': 95, 'Осталось': 115,
                     'Истекает': 110},
             height=5,
         )
@@ -627,6 +627,7 @@ class AlgorithmsWindow:
             tag = 'over' if element.z_element <= 0 else 'soon'
             parent = tree.insert('', tk.END, open=True, tags=(tag,), text=(
                 element.name[:80]), values=(
+                (element.display_number or '—'),
                 critical_title(element.critical_key) if element.critical_key else '—',
                 years_to_text(element.norm),
                 years_to_text(element.age),
@@ -640,13 +641,14 @@ class AlgorithmsWindow:
             if not parts:
                 tree.insert(parent, tk.END, tags=('part',),
                             text='нет запчастей с нормой 5 лет в расчёте',
-                            values=('', '—', '—', '—', ''))
+                            values=('', '', '—', '—', '—', ''))
                 rows += 1
                 continue
             for detail in parts:
                 left = _part_residual(detail)
                 tree.insert(parent, tk.END, tags=('part',), text=(
                     f'    {detail.get("name", "запчасть")}'), values=(
+                    str(detail.get('number') or '').strip() or '—',
                     'запчасть', years_to_text(detail.get('norm')),
                     years_to_text(detail.get('age')), years_to_text(left),
                     _due_date(left),
@@ -668,11 +670,11 @@ class AlgorithmsWindow:
             anchor=tk.W, padx=18, pady=(12, 4))
         self.algo_trees[number] = table(
             box,
-            columns=('Элемент', 'Категория', 'Норма', 'Возраст', 'Z база',
+            columns=('Элемент', '№', 'Категория', 'Норма', 'Возраст', 'Z база',
                      'K сост', 'K эксл', 'K рем', 'k повр', 'Осталось'),
-            widths={'Элемент': 300, 'Категория': 135, 'Норма': 90, 'Возраст': 100,
-                    'Z база': 90, 'K сост': 85, 'K эксл': 85, 'K рем': 85,
-                    'k повр': 85, 'Осталось': 135},
+            widths={'Элемент': 280, '№': 55, 'Категория': 125, 'Норма': 85, 'Возраст': 95,
+                    'Z база': 85, 'K сост': 80, 'K эксл': 80, 'K рем': 80,
+                    'k повр': 80, 'Осталось': 120},
             height=5,
             expand=False,
         )
@@ -743,6 +745,7 @@ class AlgorithmsWindow:
                    else 'warn' if element.z_element < 1.0 else 'good')
             tree.insert('', tk.END, tags=(tag,), values=(
                 element.name[:70],
+                (element.display_number or '—'),
                 critical_short_title(element.critical_key) if element.critical_key else '—',
                 years_to_text(element.norm),
                 years_to_text(element.age),
@@ -795,8 +798,8 @@ class AlgorithmsWindow:
         box.pack(fill=tk.X, pady=(12, 0))
         self.tree_horizon = _tree_hier(
             box,
-            columns=('Норма', 'Возраст', 'Осталось', 'Истекает'),
-            widths={'Норма': 110, 'Возраст': 110, 'Осталось': 140,
+            columns=('№', 'Норма', 'Возраст', 'Осталось', 'Истекает'),
+            widths={'№': 55, 'Норма': 110, 'Возраст': 110, 'Осталось': 140,
                     'Истекает': 130},
             height=12,
         )
@@ -853,6 +856,7 @@ class AlgorithmsWindow:
             parent = tree.insert(
                 '', tk.END, open=True, tags=(tag,) if tag else (), text=(
                     element.name[:80]), values=(
+                    (element.display_number or '—'),
                     years_to_text(element.norm),
                     years_to_text(element.age),
                     years_to_text(element.z_element),
@@ -863,7 +867,7 @@ class AlgorithmsWindow:
                 tree.insert(
                     parent, tk.END, tags=('part',),
                     text='    заменяемых запчастей к этому сроку не истекает',
-                    values=('—', '—', '—', ''))
+                    values=('', '—', '—', '—', ''))
                 rows += 1
                 continue
             for part in due_parts:
@@ -872,6 +876,7 @@ class AlgorithmsWindow:
                 tree.insert(
                     parent, tk.END, tags=(ptag,), text=(
                         f'    {part.get("name", "запчасть")}'), values=(
+                        str(part.get('number') or '').strip() or '—',
                         years_to_text(part.get('norm')),
                         years_to_text(part.get('age')),
                         years_to_text(left),
@@ -925,14 +930,18 @@ class AlgorithmsWindow:
         self.render_horizon()
         self._update_header()
 
-    def _row_to_dict(self, row):
+    def _row_to_dict(self, row, number=None):
         """Кортеж БД → словарь элемента."""
         row = list(row) + [None] * 4
+        from core import equipment_card
+        scheme_number = equipment_card.value(row, 'scheme_number').strip()
         return {
             'name': row[1] or '',
             'equipment_id': row[0],
             'install_date': row[2],
             'removal_date': row[3],
+            'scheme_number': scheme_number,
+            'display_number': scheme_number or ('' if number is None else str(number)),
         }
 
     def _collect_input(self, coefficients):
@@ -942,8 +951,8 @@ class AlgorithmsWindow:
         parts_by_equipment = self._load_parts_by_equipment()
         payload, warnings = [], []
 
-        for row in self.equipment_data:
-            equip = self._row_to_dict(row)
+        for number, row in enumerate(self.equipment_data, start=1):
+            equip = self._row_to_dict(row, number)
             equip['details'] = self._load_details(equip, warnings,
                                                   parts_by_equipment)
             equip['state_params'] = self._load_state_params(equip, checks)
@@ -1069,13 +1078,18 @@ class AlgorithmsWindow:
             return []
 
         details = []
+        number = 0
         for row in rows:
             row = list(row) + [None] * 8
             norm_years, install_date, removal_date, replaceable = row[3], row[4], row[5], row[7]
-            if removal_date or not norm_years or float(norm_years) <= 0:
+            if removal_date:
+                continue
+            number += 1
+            if not norm_years or float(norm_years) <= 0:
                 continue
             details.append({
                 'name': row[2] or 'Запчасть',
+                'number': str(number),
                 'norm_years': float(norm_years),
                 # Своя дата установки запчасти: если её нет, расчёт берёт дату
                 # последней замены из журнала, а подставлять сюда дату

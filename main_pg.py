@@ -204,10 +204,9 @@ def main():
         splash = _Splash(root, 'Подготовка базы данных…')
         try:
             _prepare_database(splash.text)
-            if demo:
-                import seed
-                splash.text('Добавляю демонстрационные ГРП…')
-                seed.seed_examples(reset='--reset-demo' in args)
+            import seed
+            splash.text('Добавляю демонстрационные ГРП…')
+            seed.seed_examples(reset='--reset-demo' in args)
         except Exception as exc:  # noqa: BLE001 — показываем причину
             _log_error('Подготовка базы данных не удалась', exc)
             splash.close()
@@ -217,16 +216,16 @@ def main():
             root.destroy()
             return
         splash.close()
-        messagebox.showinfo(
-            "Готово",
-            "Демонстрационные данные добавлены." if demo
-            else "База данных готова.", parent=root)
+        messagebox.showinfo("Готово", "Демонстрационные данные добавлены.", parent=root)
         root.destroy()
         return
 
     splash = _Splash(root, 'Подготовка базы данных…')
     try:
         _prepare_database(splash.text)
+        import seed
+        splash.text('Добавляю демонстрационные ГРП…')
+        seed.seed_examples()
     except Exception as exc:  # noqa: BLE001 — показываем понятную инструкцию
         _log_error('Подготовка базы данных не удалась', exc)
         splash.close()
@@ -254,6 +253,7 @@ def main():
     if not user:
         root.destroy()
         return
+    db.current_user = user
 
     try:
         app = GRPAppPG(root, db=db, current_user=user)

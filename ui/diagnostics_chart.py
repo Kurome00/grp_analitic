@@ -120,6 +120,7 @@ class DiagnosticsChartWindow:
         self.parameter_combo = ttk.Combobox(
             controls, textvariable=self.parameter_var, state='readonly',
             width=34, values=self.parameters or ['—'])
+        _configure_combo_dropdown(self.parameter_combo, min_width=34)
         self.parameter_combo.pack(side=tk.LEFT, padx=(5, 14))
         self.parameter_combo.bind('<<ComboboxSelected>>',
                                   self._on_parameter_changed)
@@ -130,6 +131,7 @@ class DiagnosticsChartWindow:
         self.equipment_combo = ttk.Combobox(
             controls, textvariable=self.equipment_var, state='readonly',
             width=24, values=[ALL_EQUIPMENT])
+        _configure_combo_dropdown(self.equipment_combo, min_width=24)
         self.equipment_combo.pack(side=tk.LEFT, padx=(5, 14))
         self.equipment_combo.bind('<<ComboboxSelected>>', self._schedule_redraw)
 
@@ -141,6 +143,7 @@ class DiagnosticsChartWindow:
         self.value_combo = ttk.Combobox(
             controls, textvariable=self.value_var, state='readonly', width=14,
             values=[label for _key, label in self.value_keys])
+        _configure_combo_dropdown(self.value_combo, min_width=14)
         self.value_combo.pack(side=tk.LEFT, padx=(5, 0))
         self.value_combo.bind('<<ComboboxSelected>>', self._schedule_redraw)
 
