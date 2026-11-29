@@ -420,14 +420,6 @@ def table(parent, columns, widths, *, height=8, expand=True, tree=False,
     outer = tk.Frame(parent, bg=BG)
     outer.pack(fill=tk.BOTH if expand else tk.X, expand=expand)
 
-    filter_bar = tk.Frame(outer, bg=BG)
-    filter_bar.pack(fill=tk.X, pady=(0, 4))
-    tk.Label(filter_bar, text='Фильтр:', bg=BG, fg=SUB,
-             font=F_BODY).pack(side=tk.LEFT, padx=(0, 6))
-    search = tk.Entry(filter_bar, width=28, font=F_BODY, bg='#ffffff',
-                      relief=tk.FLAT)
-    search.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
     holder = tk.Frame(outer, bg=BG)
     holder.pack(fill=tk.BOTH, expand=True)
 
@@ -500,7 +492,7 @@ def table(parent, columns, widths, *, height=8, expand=True, tree=False,
     view.after(15, on_configure)
     view.after(40, on_configure)
     view.holder = holder
-    attach_table_filter(view, search)
+    attach_table_filter(view)
     return view
 
 

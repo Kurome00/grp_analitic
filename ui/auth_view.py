@@ -311,19 +311,12 @@ class UsersDialog:
         outer = tk.Frame(self.window, bg=BG, padx=12, pady=12)
         outer.pack(fill=tk.BOTH, expand=True)
 
-        filter_row = tk.Frame(outer, bg=BG)
-        filter_row.pack(fill=tk.X, pady=(0, 4))
-        tk.Label(filter_row, text='Фильтр:', font=('Arial', 9), bg=BG,
-                 fg=SUB).pack(side=tk.LEFT, padx=(0, 6))
-        search = tk.Entry(filter_row, width=28, font=('Arial', 9))
-        search.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
         self.tree = ttk.Treeview(outer, columns=('Логин',), show='headings',
                                  height=8)
         self.tree.heading('Логин', text='Логин')
         self.tree.column('Логин', width=300, minwidth=120)
         self.tree.pack(fill=tk.BOTH, expand=True)
-        attach_table_filter(self.tree, search)
+        attach_table_filter(self.tree)
 
         if current_user == 'admin':
             form = tk.LabelFrame(outer, text='Новый пользователь',

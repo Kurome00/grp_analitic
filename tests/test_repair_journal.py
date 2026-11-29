@@ -14,7 +14,7 @@
   формы, иначе вводить было бы некуда;
 * чтение идёт по имени поля, а не по номеру: короткая строка (запасная
   выборка, защитный кортеж) не роняет чтение и не сдвигает значения;
-* остаточный ресурс после ремонта приложение знает само: сброс срока запчасти
+* остаточный ресурс после ремонта приложение знает само: замена запчасти
   возвращает ей нормативный срок, полная замена оборудования — назначенный
   срок службы новой единицы; при «не нормируется» остатка нет (прочерк).
 
@@ -204,10 +204,10 @@ class TestReading(unittest.TestCase):
         self.assertEqual(repair_journal.table_cells(
             row_with('equipment_name', ''))[column('equipment')], 'КРОН-150')
 
-    def test_note_is_marked_for_records_that_reset_the_life(self):
+    def test_note_is_shown_without_life_effect_marker(self):
         self.assertEqual(
             repair_journal.table_cells(DETAILED_ROW)[column('note')],
-            '⚠ плановый')
+            'плановый')
         self.assertEqual(
             repair_journal.table_cells(
                 row_with('effect', ''))[column('note')],
@@ -215,10 +215,10 @@ class TestReading(unittest.TestCase):
         self.assertEqual(
             repair_journal.table_cells(
                 row_with('note', '', row_with('effect', 'part')))[column('note')],
-            '⚠ сброс срока')
+            repair_journal.EMPTY)
 
     def test_effect_of_a_record_is_readable_from_the_record(self):
-        """Effect хранится в записи: по нему помечается примечание журнала."""
+        """Effect хранится в записи и читается по имени поля."""
         self.assertEqual(
             repair_journal.value(DETAILED_ROW, 'effect',
                                  repair_journal.RECORD_COLUMNS), 'part')

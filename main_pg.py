@@ -254,6 +254,7 @@ def main():
     if not user:
         root.destroy()
         return
+    db.current_user = user
 
     try:
         app = GRPAppPG(root, db=db, current_user=user)

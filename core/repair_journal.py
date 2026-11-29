@@ -4,7 +4,7 @@
 поля записи и чтение строки выборки из базы. Порядок граф задан заказчиком:
 сначала номер записи, дата ремонта и оборудование, потом место работы (номер
 по схеме) и что именно заменено, причина, документ-основание, ответственный,
-вид работ и примечание. Записи со сбросом срока помечаются в примечании.
+вид работ и примечание. Влияние записи на срок хранится отдельно.
 
 Наработка до ремонта и остаточный ресурс после него по-прежнему хранятся в
 записи (прежние индексы колонок менять нельзя), но в журнале не показываются.
@@ -173,7 +173,6 @@ def table_cells(source, columns: Sequence[str] = DETAILED_COLUMNS) -> list:
 
     Графа «Запчасть» берётся из названия, «Оборудование» — из привязанной
     единицы (или из модели старой записи), дата приводится к «ДД.ММ.ГГГГ».
-    Примечание записи со сбросом срока помечается знаком ⚠.
     """
     shown = {}
     for key, _label, _width in TABLE_COLUMNS:
@@ -185,12 +184,7 @@ def table_cells(source, columns: Sequence[str] = DETAILED_COLUMNS) -> list:
             shown[key] = (value(source, 'equipment_name', columns)
                           or value(source, 'model', columns))
         elif key == 'note':
-            text = value(source, key, columns)
-            effect = value(source, 'effect', columns)
-            if effect in ('part', 'equipment'):
-                shown[key] = f'⚠ {text}' if text else '⚠ сброс срока'
-            else:
-                shown[key] = text
+            shown[key] = value(source, key, columns)
         else:
             shown[key] = value(source, key, columns)
     return [shown[key] or EMPTY for key, _label, _width in TABLE_COLUMNS]

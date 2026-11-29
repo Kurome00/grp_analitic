@@ -5,6 +5,7 @@ import psycopg2
 from psycopg2 import pool as pg_pool
 
 from core.auth import hash_password, normalize_username, verify_password
+from core.audit_log import audit_change
 from core.config import DB_CONFIG, REPLACEABLE_NORM_YEARS, part_norm
 from core.grp_passport import BASE_COLUMNS, COLUMNS, PASSPORT_COLUMNS, ROW_COLUMNS
 from core.equipment_card import DETAIL_COLUMNS as CARD_COLUMNS
@@ -27,6 +28,7 @@ class DatabasePG:
 
     def __init__(self, config: Dict = None):
         self.db_config = config or DB_CONFIG
+        self.current_user = ''
         self._pool = None
         if not DatabasePG._initialized:
             self.init_db()
@@ -381,6 +383,7 @@ class DatabasePG:
             cursor.execute('SELECT id, name FROM users ORDER BY name')
             return cursor.fetchall()
 
+    @audit_change('Создан пользователь')
     def add_user(self, username: str, password: str) -> bool:
         """Создать пользователя; False — логин занят или данные пустые."""
         name = normalize_username(username)
@@ -408,6 +411,7 @@ class DatabasePG:
             return None
         return name
 
+    @audit_change('Пароль пользователя изменён')
     def change_password(self, username: str, password: str) -> bool:
         """Задать новый пароль пользователю; False — записи нет."""
         name = normalize_username(username)
@@ -423,6 +427,7 @@ class DatabasePG:
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С ГРП ===
 
+    @audit_change('Добавлен ГРП')
     def add_grp(self, grp_type: str, lines_count: int, actual_life: float,
                 design_life: float, passport: Dict = None) -> int:
         """Добавление нового ГРП.
@@ -445,6 +450,7 @@ class DatabasePG:
                 params)
             return cursor.fetchone()[0]
 
+    @audit_change('Изменён ГРП')
     def update_grp(self, grp_id: int, grp_type: str, lines_count: int,
                    actual_life: float, design_life: float,
                    passport: Dict = None):
@@ -468,6 +474,7 @@ class DatabasePG:
                 f'updated_at = CURRENT_TIMESTAMP WHERE id = %s',
                 params)
 
+    @audit_change('Удалён ГРП')
     def delete_grp(self, grp_id: int):
         """Удаление ГРП (оборудование и коэффициенты удаляются каскадом)"""
         with self.get_connection() as conn:
@@ -507,6 +514,7 @@ class DatabasePG:
         details = details or {}
         return [str(details.get(column) or '') for column in CARD_COLUMNS]
 
+    @audit_change('Добавлено оборудование')
     def add_equipment(self, grp_id: int, name: str, install_date: str,
                       removal_date: str = None,
                       details: Optional[Dict] = None) -> int:
@@ -547,6 +555,7 @@ class DatabasePG:
                 ''', (grp_id,))
             return cursor.fetchall()
 
+    @audit_change('Изменено оборудование')
     def update_equipment(self, equip_id: int, name: str, install_date: str,
                          removal_date: str = None,
                          details: Optional[Dict] = None):
@@ -568,6 +577,7 @@ class DatabasePG:
                 (name, install_date, removal_date)
                 + tuple(self._card_values(details)) + (equip_id,))
 
+    @audit_change('Удалено оборудование')
     def delete_equipment(self, equip_id: int):
         """Удаление оборудования"""
         with self.get_connection() as conn:
@@ -583,6 +593,7 @@ class DatabasePG:
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С ЗАПЧАСТЯМИ (СПРАВОЧНИК) ===
 
+    @audit_change('Добавлена запчасть в справочник')
     def add_part(self, name: str, norm_years: float,
                  is_replaceable: bool = False) -> int:
         """Добавление типа запчасти.
@@ -615,12 +626,14 @@ class DatabasePG:
                     f'Проверьте имя на совпадение (регистр, лишние пробелы).')
             return existing[0]
 
+    @audit_change('Изменена запчасть в справочнике')
     def update_part(self, part_id: int, name: str, norm_years: float):
         """Обновление типа запчасти"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('UPDATE parts SET name = %s, norm_years = %s WHERE id = %s', (name, norm_years, part_id))
 
+    @audit_change('Изменена норма срока службы запчасти')
     def update_part_norm(self, part_id: int, norm_years: float):
         """Задать нормативный срок службы детали"""
         with self.get_connection() as conn:
@@ -673,6 +686,7 @@ class DatabasePG:
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С СОСТАВОМ ОБОРУДОВАНИЯ ===
 
+    @audit_change('Добавлена запчасть в состав оборудования')
     def add_equipment_part(self, equipment_id: int, part_id: int,
                            install_date: str = None, removal_date: str = None,
                            part_number: str = None) -> int:
@@ -695,6 +709,7 @@ class DatabasePG:
             ''', (equipment_id, part_id, install_date, removal_date, part_number))
             return cursor.fetchone()[0]
 
+    @audit_change('Заменена запчасть в составе оборудования')
     def replace_equipment_part(self, equipment_id: int, part_id: int, replace_date: str) -> int:
         """Физическая замена детали в составе оборудования.
 
@@ -721,6 +736,7 @@ class DatabasePG:
             ''', (equipment_id, part_id, replace_date, part_number))
             return cursor.fetchone()[0]
 
+    @audit_change('Полная замена оборудования')
     def replace_equipment_completely(self, equipment_id: int, replace_date: str,
                                      new_name: str = None,
                                      part_dates: Dict[int, str] = None,
@@ -881,6 +897,7 @@ class DatabasePG:
                 result.setdefault(row[0], []).append(row[1:])
             return result
 
+    @audit_change('Изменён признак заменяемости запчасти')
     def update_part_replaceable(self, part_id: int, is_replaceable: bool):
         """Отметить деталь в справочнике и привести её норму к 5/20 годам."""
         flag = bool(is_replaceable)
@@ -890,6 +907,17 @@ class DatabasePG:
                 'UPDATE parts SET is_replaceable = %s, norm_years = %s WHERE id = %s',
                 (flag, part_norm(flag), part_id))
 
+    @audit_change('Изменён признак значимой детали')
+    def set_part_significant(self, part_id: int, is_significant: bool):
+        """Только признак участия в расчёте — срок службы не меняется."""
+        flag = bool(is_significant)
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'UPDATE parts SET is_replaceable = %s WHERE id = %s',
+                (flag, part_id))
+
+    @audit_change('Изменены даты запчасти в составе оборудования')
     def update_equipment_part(self, ep_id: int, install_date: str = None, removal_date: str = None):
         """Обновление дат запчасти в составе оборудования"""
         with self.get_connection() as conn:
@@ -898,12 +926,14 @@ class DatabasePG:
                 UPDATE equipment_parts SET install_date = %s, removal_date = %s WHERE id = %s
             ''', (install_date, removal_date, ep_id))
 
+    @audit_change('Удалена запчасть из состава оборудования')
     def remove_equipment_part(self, ep_id: int):
         """Удаление запчасти из состава оборудования"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('DELETE FROM equipment_parts WHERE id = %s', (ep_id,))
 
+    @audit_change('Удалены запчасти из состава оборудования ГРП')
     def remove_equipment_parts_by_grp(self, grp_id: int):
         """Удаление всех связей запчастей для оборудования выбранного ГРП"""
         with self.get_connection() as conn:
@@ -935,6 +965,7 @@ class DatabasePG:
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С ЖУРНАЛОМ ЗАМЕН ===
 
+    @audit_change('Добавлена запись ремонтного журнала')
     def add_replacement(self, grp_id: int, replace_date: str, part_number: str,
                         equipment_type: str, model: str, manufacturer: str,
                         work_type: str, reason: str, supervisor: str,
@@ -971,6 +1002,7 @@ class DatabasePG:
                   extras.get('document'), extras.get('note')))
             return cursor.fetchone()[0]
 
+    @audit_change('Изменена запись ремонтного журнала')
     def update_replacement(self, repl_id: int, replace_date: str, part_number: str,
                            equipment_type: str, model: str, manufacturer: str,
                            work_type: str, reason: str, supervisor: str,
@@ -1015,6 +1047,7 @@ class DatabasePG:
                     WHERE id = %s
                 ''', (repl_id,))
 
+    @audit_change('Удалена запись ремонтного журнала')
     def delete_replacement(self, repl_id: int):
         """Удаление записи о замене."""
         with self.get_connection() as conn:
@@ -1081,6 +1114,7 @@ class DatabasePG:
             ''', (grp_id,))
             return cursor.fetchall()
 
+    @audit_change('Отменено влияние записи журнала на сроки')
     def revert_replacement_effect(self, repl_id: int) -> str:
         """Отменить влияние записи журнала на сроки.
 
@@ -1152,6 +1186,7 @@ class DatabasePG:
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С ОТКАЗАМИ ===
 
+    @audit_change('Добавлена запись об отказе')
     def add_failure(self, grp_id: int, fields: Dict,
                     photo: bytes = None) -> int:
         """Добавление записи об отказе.
@@ -1175,6 +1210,7 @@ class DatabasePG:
                 params)
             return cursor.fetchone()[0]
 
+    @audit_change('Изменена запись об отказе')
     def update_failure(self, failure_id: int, fields: Dict):
         """Обновление граф записи об отказе (фото меняется отдельно).
 
@@ -1191,6 +1227,7 @@ class DatabasePG:
                 f'updated_at = CURRENT_TIMESTAMP WHERE id = %s',
                 params)
 
+    @audit_change('Удалена запись об отказе')
     def delete_failure(self, failure_id: int):
         """Удаление записи об отказе вместе с приложенным фото."""
         with self.get_connection() as conn:
@@ -1241,6 +1278,7 @@ class DatabasePG:
         # psycopg2 отдаёт bytea как memoryview.
         return bytes(row[0])
 
+    @audit_change('Изменено фото отказа')
     def set_failure_photo(self, failure_id: int, data: bytes = None):
         """Приложить фото к записи (data=None — убрать приложенное)."""
         with self.get_connection() as conn:
@@ -1263,6 +1301,7 @@ class DatabasePG:
         """
         return 'id, ' + ', '.join(diagnostic_log.FIELDS)
 
+    @audit_change('Добавлена проверка диагностирования')
     def add_diagnostic_check(self, grp_id: int, fields: Dict) -> int:
         """Добавление записи технического диагностирования.
 
@@ -1281,6 +1320,7 @@ class DatabasePG:
                 params)
             return cursor.fetchone()[0]
 
+    @audit_change('Изменена проверка диагностирования')
     def update_diagnostic_check(self, check_id: int, fields: Dict):
         """Обновление граф записи проверки.
 
@@ -1297,6 +1337,7 @@ class DatabasePG:
                 f'updated_at = CURRENT_TIMESTAMP WHERE id = %s',
                 params)
 
+    @audit_change('Удалена проверка диагностирования')
     def delete_diagnostic_check(self, check_id: int):
         """Удаление записи проверки."""
         with self.get_connection() as conn:

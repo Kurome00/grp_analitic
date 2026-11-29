@@ -7,8 +7,8 @@
   формы или из таблицы оборудования;
 * ROW_COLUMNS начинается с id, name, install_date, removal_date: по этим
   четырём позициям читают расчёт, отчёт и интерфейс, и сдвиг сломал бы их;
-* в таблице и в форме одна и та же единица описана одними полями — графа,
-  которую нельзя заполнить, или поле, которого не видно, — это ошибка;
+* в таблице и в форме одна и та же единица описана одними полями, кроме
+  наработки: она остаётся в паспорте, но больше не запрашивается в форме;
 * чтение идёт по индексу, посчитанному от ROW_COLUMNS, поэтому короткая
   строка (защитный запасной кортеж в вызывающем коде) не роняет чтение;
 * номер графы в строке таблицы считается вместе с ведущей графой «№»;
@@ -76,10 +76,11 @@ class TestColumns(unittest.TestCase):
         shown = {key for key, _label, _width in equipment_card.TABLE_COLUMNS}
         self.assertEqual(set(equipment_card.DETAIL_COLUMNS) - shown, set())
 
-    def test_every_detail_column_has_a_form_field(self):
-        """У каждого паспортного поля есть поле формы — иначе не заполнить."""
+    def test_only_legacy_hours_has_no_form_field(self):
+        """Наработка хранится в паспорте, но в форме больше не запрашивается."""
         asked = {key for key, _label, _hint in equipment_card.FORM_FIELDS}
-        self.assertEqual(set(equipment_card.DETAIL_COLUMNS) - asked, set())
+        self.assertEqual(set(equipment_card.DETAIL_COLUMNS) - asked,
+                         {'assigned_hours'})
 
     def test_equipment_table_shows_the_install_date(self):
         """Дата монтажа — паспортная графа, а не служебное поле."""
