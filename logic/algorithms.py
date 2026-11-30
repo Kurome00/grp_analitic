@@ -177,6 +177,8 @@ class ElementResult:
 
     name: str
     equipment_id: Optional[int] = None
+    scheme_number: str = ''
+    display_number: str = ''
     critical_key: Optional[str] = None
     install_date: Optional[str] = None
     removal_date: Optional[str] = None
@@ -225,6 +227,8 @@ class ElementResult:
         return {
             'name': self.name,
             'equipment_id': self.equipment_id,
+            'scheme_number': self.scheme_number,
+            'display_number': self.display_number,
             'critical_key': self.critical_key,
             'install_date': self.install_date,
             'age': self.age,
@@ -541,6 +545,7 @@ class GRPResourceCalculator:
                 source = 'дата установки оборудования'
             details.append({
                 'name': item.get('name') or 'Запчасть',
+                'number': str(item.get('part_number') or item.get('number') or '').strip(),
                 'norm': norm,
                 'install_date': own_date or element.get('install_date'),
                 'age': self._age(own_date or element.get('install_date')),
@@ -574,6 +579,8 @@ class GRPResourceCalculator:
         element = ElementResult(
             name=name,
             equipment_id=equip.get('equipment_id'),
+            scheme_number=str(equip.get('scheme_number') or '').strip(),
+            display_number=str(equip.get('display_number') or equip.get('equipment_number') or '').strip(),
             critical_key=classify_critical(name),
             install_date=install,
             removal_date=self._to_iso(equip.get('removal_date')),

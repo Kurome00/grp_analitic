@@ -171,6 +171,7 @@ def _grp_passport_form(frame, values: dict = None):
         if kind == 'choice':
             widget = ttk.Combobox(frame, width=28, state='readonly',
                                   values=list(grp_passport.COATING_CHOICES))
+            configure_combo_dropdown(widget, min_width=28)
             widget.set(current)
         elif key in ('accept_date', 'commission_date'):
             widget = DateEntry(frame, width=32)
@@ -193,13 +194,33 @@ def _grp_passport_values(widgets) -> dict:
     return result
 
 
+def configure_combo_dropdown(combo, *, min_width=None, max_width=80):
+    """Раскрыть выпадающий список combobox по самой длинной строке."""
+    def _adjust(*_):
+        values = list(combo.cget('values') or [])
+        if not values:
+            return
+        width = max((len(str(v)) for v in values), default=0)
+        width = max(width + 2, min_width or int(float(combo.cget('width') or 20)))
+        width = min(width, max_width)
+        try:
+            popdown = combo.tk.call('ttk::combobox::PopdownWindow', combo)
+            combo.tk.call(f'{popdown}.f.l', 'configure', '-width', width)
+        except Exception:
+            pass
+    combo.configure(postcommand=_adjust)
+    return combo
+
+
 class AutocompleteCombobox(ttk.Combobox):
     """Комбобокс с фильтрацией по мере ввода: буквы отсекают несовпадения."""
 
     def __init__(self, parent, values=(), *args, **kwargs):
         super().__init__(parent, *args, **kwargs)
+        self._all_values = []
         self.set_values(values)
         self.bind('<KeyRelease>', self._on_keyrelease)
+        configure_combo_dropdown(self)
 
     def set_values(self, values):
         """Заменить подсказки, сохранив полный список для фильтрации."""
@@ -283,7 +304,9 @@ def _equipment_row_dialog(app, item=None, can_delete=False):
         if key == 'name':
             widget = AutocompleteCombobox(frame, values=names, width=46)
         elif key == 'equip_type':
-            widget = ttk.Combobox(frame, values=list(equipment_card.EQUIPMENT_TYPES), width=46)
+            widget = ttk.Combobox(frame, values=list(equipment_card.EQUIPMENT_TYPES), width=46,
+                                  state='readonly')
+            configure_combo_dropdown(widget, min_width=46)
         elif key == 'install_date':
             widget = DateEntry(frame, width=46)
         else:
@@ -1014,6 +1037,7 @@ class GRPAppPG:
         self.equip_type_combo = ttk.Combobox(
             filter_frame, textvariable=self.equip_type_var, state='readonly',
             width=18, values=[ALL_EQUIPMENT_TYPES])
+        configure_combo_dropdown(self.equip_type_combo, min_width=18)
         self.equip_type_combo.pack(side=tk.LEFT, padx=(5, 10))
         self.equip_type_combo.bind('<<ComboboxSelected>>',
                                    lambda _e: self._refresh_equipment_tree())
@@ -1075,7 +1099,7 @@ class GRPAppPG:
         parts_frame.pack(fill=tk.BOTH, expand=True)
 
         pcolumns = ("№", "Запчасть", "Значимая деталь?", "Дата последней замены")
-        pwidths = {"№": 45, "Запчасть": 280, "Значимая деталь?": 130,
+        pwidths = {"№": 45, "Запчасть": 320, "Значимая деталь?": 130,
                    "Дата последней замены": 160}
         self.parts_tree = self._scroll_table(parts_frame, pcolumns, pwidths,
                                               height=7)
@@ -1169,6 +1193,7 @@ class GRPAppPG:
         tk.Label(frame, text="Название:", font=("Arial", 10)).grid(
             row=0, column=0, sticky=tk.W, pady=5)
         part_combo = ttk.Combobox(frame, width=42, values=names)
+        configure_combo_dropdown(part_combo, min_width=42)
         part_combo.grid(row=0, column=1, pady=5)
 
         tk.Label(frame, text="Срок службы:", font=("Arial", 10)).grid(
@@ -1637,6 +1662,7 @@ class GRPAppPG:
 
         tk.Label(select_frame, text="Каталог:", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=5)
         self.catalog_grp_combo = ttk.Combobox(select_frame, width=36)
+        configure_combo_dropdown(self.catalog_grp_combo, min_width=36)
         self.catalog_grp_combo.pack(side=tk.LEFT, padx=5)
         self.catalog_grp_combo.bind('<<ComboboxSelected>>', lambda e: self.load_catalog())
 
@@ -1645,6 +1671,7 @@ class GRPAppPG:
         self.catalog_type_combo = ttk.Combobox(
             select_frame, textvariable=self.catalog_type_var, state='readonly',
             width=22, values=[ALL_EQUIPMENT_TYPES])
+        configure_combo_dropdown(self.catalog_type_combo, min_width=22)
         self.catalog_type_combo.pack(side=tk.LEFT, padx=5)
         self.catalog_type_combo.bind('<<ComboboxSelected>>', lambda e: self.load_catalog())
 
@@ -1678,7 +1705,7 @@ class GRPAppPG:
         # У модели каталога остатка быть не может: отсчёт идёт от даты
         # установки в ГРП, а её у каталожной позиции нет — поэтому и графы нет.
         cat_cols = ("№", "Запчасть", "Значимая деталь?")
-        cat_w = {"№": 45, "Запчасть": 320, "Значимая деталь?": 130}
+        cat_w = {"№": 45, "Запчасть": 360, "Значимая деталь?": 130}
         self.catalog_parts_tree = self._scroll_table(cpf, cat_cols, cat_w,
                                                       height=6)
 
@@ -1908,6 +1935,7 @@ class GRPAppPG:
         type_combo = ttk.Combobox(
             frame, values=list(equipment_card.EQUIPMENT_TYPES), width=43,
             state='readonly')
+        configure_combo_dropdown(type_combo, min_width=43)
         type_combo.grid(row=0, column=1, sticky=tk.W, pady=5)
 
         tk.Label(frame, text="Наименование (модель):", font=("Arial", 10)).grid(
@@ -2020,6 +2048,7 @@ class GRPAppPG:
         if current_type and current_type not in choices:
             choices.append(current_type)
         combo = ttk.Combobox(frame, values=choices, width=40, state='readonly')
+        configure_combo_dropdown(combo, min_width=40)
         combo.set(current_type)
         combo.grid(row=1, column=1, sticky=tk.W, pady=5)
 
@@ -2339,6 +2368,7 @@ class GRPAppPG:
         self.repairs_reason_combo = ttk.Combobox(
             filter_frame, textvariable=self.repairs_reason_var, state='readonly',
             width=32, values=[ALL_REASONS])
+        configure_combo_dropdown(self.repairs_reason_combo, min_width=32)
         self.repairs_reason_combo.pack(side=tk.LEFT, padx=(5, 14))
         self.repairs_reason_combo.bind('<<ComboboxSelected>>',
                                        lambda _e: self._refresh_repairs_view())
@@ -3320,6 +3350,7 @@ class GRPAppPG:
         self.diag_equipment_combo = ttk.Combobox(
             filter_frame, textvariable=self.diag_equipment_var, state='readonly',
             width=24, values=[ALL_EQUIPMENT])
+        configure_combo_dropdown(self.diag_equipment_combo, min_width=24)
         self.diag_equipment_combo.pack(side=tk.LEFT, padx=(5, 12))
         self.diag_equipment_combo.bind('<<ComboboxSelected>>',
                                        lambda _e: self._refresh_diagnostics_view())
@@ -3329,6 +3360,7 @@ class GRPAppPG:
         self.diag_parameter_combo = ttk.Combobox(
             filter_frame, textvariable=self.diag_parameter_var, state='readonly',
             width=26, values=[ALL_PARAMETERS])
+        configure_combo_dropdown(self.diag_parameter_combo, min_width=26)
         self.diag_parameter_combo.pack(side=tk.LEFT, padx=(5, 12))
         self.diag_parameter_combo.bind('<<ComboboxSelected>>',
                                        lambda _e: self._refresh_diagnostics_view())
@@ -3546,10 +3578,12 @@ class GRPAppPG:
                     body, width=32,
                     values=(equipment_values if kind == 'equipment'
                             else diagnostic_log.PARAMETERS))
+                configure_combo_dropdown(widget, min_width=32)
                 widget.set(text)
             elif kind == 'result':
                 widget = ttk.Combobox(body, width=32, state='readonly',
                                       values=('',) + diagnostic_log.RESULTS)
+                configure_combo_dropdown(widget, min_width=32)
                 widget.set(text)
             else:
                 var = tk.StringVar(value=text)
