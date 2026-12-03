@@ -46,6 +46,62 @@ class PathTests(unittest.TestCase):
                 self.assertFalse(embedded_db.available())
 
 
+class AsciiPathTests(unittest.TestCase):
+    def setUp(self):
+        embedded_db._ascii_dirs.clear()
+
+    def tearDown(self):
+        embedded_db._ascii_dirs.clear()
+
+    def test_ascii_path_detection(self):
+        self.assertTrue(embedded_db._is_ascii_path(r'C:\Users\User\pgsql'))
+        self.assertFalse(
+            embedded_db._is_ascii_path(r'C:\Пользователь\pgsql'))
+
+    def test_ascii_and_missing_paths_are_not_redirected(self):
+        self.assertEqual(embedded_db._ascii_dir(r'D:\pgsql'), r'D:\pgsql')
+        missing = r'D:\нет такого\pgsql'
+        with mock.patch.object(embedded_db, '_windows_short_path') as short:
+            self.assertEqual(embedded_db._ascii_dir(missing), missing)
+            short.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows-only')
+    def test_short_name_is_preferred(self):
+        with tempfile.TemporaryDirectory() as base:
+            folder = os.path.join(base, 'Каталог')
+            os.mkdir(folder)
+            with mock.patch.object(embedded_db, '_windows_short_path',
+                                   return_value=r'C:\SHORT'):
+                with mock.patch.object(embedded_db, '_ascii_link') as link:
+                    self.assertEqual(
+                        embedded_db._ascii_dir(folder), r'C:\SHORT')
+                    link.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows-only')
+    def test_junction_is_used_when_short_name_is_not_ascii(self):
+        with tempfile.TemporaryDirectory() as base:
+            folder = os.path.join(base, 'Каталог')
+            os.mkdir(folder)
+            with mock.patch.object(embedded_db, '_windows_short_path',
+                                   return_value=folder):
+                with mock.patch.object(embedded_db, '_ascii_link',
+                                       return_value=r'C:\LINK') as link:
+                    self.assertEqual(
+                        embedded_db._ascii_dir(folder), r'C:\LINK')
+                    link.assert_called_once_with(folder)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows-only')
+    def test_resolved_path_is_cached(self):
+        with tempfile.TemporaryDirectory() as base:
+            folder = os.path.join(base, 'Каталог')
+            os.mkdir(folder)
+            with mock.patch.object(embedded_db, '_windows_short_path',
+                                   return_value=r'C:\SHORT') as short:
+                embedded_db._ascii_dir(folder)
+                embedded_db._ascii_dir(folder)
+                short.assert_called_once_with(folder)
+
+
 class DecodeTests(unittest.TestCase):
     def test_utf8_output_is_read_as_is(self):
         self.assertEqual(embedded_db._decode('Готово'.encode('utf-8')),

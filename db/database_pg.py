@@ -4,7 +4,8 @@ from typing import Dict, Iterator, List, Optional, Tuple
 import psycopg2
 from psycopg2 import pool as pg_pool
 
-from core.auth import hash_password, normalize_username, verify_password
+from core.auth import (BOOTSTRAP_ADMIN_PASSWORD, BOOTSTRAP_ADMIN_USER,
+                       hash_password, normalize_username, verify_password)
 from core.audit_log import audit_change
 from core.config import DB_CONFIG, REPLACEABLE_NORM_YEARS, part_norm
 from core.grp_passport import BASE_COLUMNS, COLUMNS, PASSPORT_COLUMNS, ROW_COLUMNS
@@ -145,10 +146,25 @@ class DatabasePG:
             # «Закольцован с» — свободный список объектов. NOT NULL DEFAULT ''
             # убирает третье состояние (NULL рядом с пустой строкой): отчёт
             # печатает прочерк по пустому значению.
+            for old_column, new_column in (
+                    ('has_coating', 'inlet_pressure'),
+                    ('coating_type', 'outlet_pressure')):
+                cursor.execute(
+                    "SELECT 1 FROM information_schema.columns "
+                    "WHERE table_name = 'grp' AND column_name = %s",
+                    (old_column,))
+                if cursor.fetchone():
+                    cursor.execute(
+                        f'ALTER TABLE grp RENAME COLUMN {old_column} TO {new_column}')
+                    cursor.execute(f"UPDATE grp SET {new_column} = ''")
+
             for column in PASSPORT_COLUMNS:
                 cursor.execute(
                     f"ALTER TABLE grp ADD COLUMN IF NOT EXISTS {column} "
                     f"TEXT NOT NULL DEFAULT ''")
+            cursor.execute(
+                "ALTER TABLE grp ADD COLUMN IF NOT EXISTS scheme_file "
+                "TEXT NOT NULL DEFAULT ''")
 
             # 2. Таблица оборудования
             cursor.execute('''
@@ -372,9 +388,22 @@ class DatabasePG:
                 )
             ''')
 
+            self._ensure_bootstrap_admin(cursor)
+
             print("✅ База данных PostgreSQL инициализирована!")
 
     # === МЕТОДЫ ДЛЯ РАБОТЫ С ПОЛЬЗОВАТЕЛЯМИ ===
+
+    @staticmethod
+    def _ensure_bootstrap_admin(cursor) -> None:
+        """Создать администратора dzana с паролем по умолчанию, если его нет."""
+        cursor.execute('SELECT 1 FROM users WHERE name = %s',
+                       (BOOTSTRAP_ADMIN_USER,))
+        if cursor.fetchone():
+            return
+        cursor.execute(
+            'INSERT INTO users (name, password_hash) VALUES (%s, %s)',
+            (BOOTSTRAP_ADMIN_USER, hash_password(BOOTSTRAP_ADMIN_PASSWORD)))
 
     def list_users(self) -> List[Tuple[int, str]]:
         """Список учётных записей: (id, нормализованный логин)."""
@@ -473,6 +502,27 @@ class DatabasePG:
                 f'UPDATE grp SET {assignments}, '
                 f'updated_at = CURRENT_TIMESTAMP WHERE id = %s',
                 params)
+
+    @audit_change('Изменена схема ГРП')
+    def set_grp_scheme(self, grp_id: int, filename: str = ''):
+        """Приложить схему ГРП: в базе хранится имя файла из папки схем."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'UPDATE grp SET scheme_file = %s, '
+                'updated_at = CURRENT_TIMESTAMP WHERE id = %s',
+                (filename or '', grp_id))
+
+    def get_grp_scheme(self, grp_id: int) -> Optional[str]:
+        """Имя файла схемы ГРП; None — схема не приложена."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT scheme_file FROM grp WHERE id = %s',
+                           (grp_id,))
+            row = cursor.fetchone()
+        if not row or not row[0]:
+            return None
+        return str(row[0])
 
     @audit_change('Удалён ГРП')
     def delete_grp(self, grp_id: int):

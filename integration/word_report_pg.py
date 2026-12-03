@@ -1046,6 +1046,7 @@ def generate_grp_docx(db, grp_id: int, grp_name: str, filename: str = None,
     # Подстановка данных вместо реквизитов объекта из примера.
     _replace_text(doc, 'ШРП №6, г. Слоним, ул. 1-й Переезд', object_full)
     _replace_text(doc, '29-53-0930-ШРП', reg)
+    _replace_text(doc, 'рег.№', 'Регистрационный номер ПОО:')
     _replace_text(doc, 'ШРП №6', object_name)
     _replace_text(doc, 'г. Слоним, ул. 1-й Переезд', address or EMPTY)
     _replace_text(doc, '25.09.2027', next_text)

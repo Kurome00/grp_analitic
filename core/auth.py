@@ -37,3 +37,13 @@ def verify_password(password: str, encoded: str) -> bool:
 
 def normalize_username(username: str) -> str:
     return str(username or '').strip().lower()
+
+
+ADMIN_USERS = frozenset({'admin', 'dzana'})
+BOOTSTRAP_ADMIN_USER = 'dzana'
+BOOTSTRAP_ADMIN_PASSWORD = 'Dzana'
+
+
+def is_admin(username: str) -> bool:
+    """Проверить, есть ли у логина права администратора."""
+    return normalize_username(username) in ADMIN_USERS

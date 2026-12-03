@@ -6,7 +6,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.auth import (  # noqa: E402
+    BOOTSTRAP_ADMIN_USER,
     hash_password,
+    is_admin,
     normalize_username,
     verify_password,
 )
@@ -30,6 +32,12 @@ class TestAuth(unittest.TestCase):
     def test_username_is_normalized(self):
         self.assertEqual(normalize_username('  Admin '), 'admin')
         self.assertEqual(normalize_username(None), '')
+
+    def test_admin_rights_only_for_admin_logins(self):
+        self.assertTrue(is_admin('Dzana'))
+        self.assertTrue(is_admin('  ADMIN '))
+        self.assertFalse(is_admin('dzana2'))
+        self.assertFalse(is_admin(None))
 
 
 class FakeCursor:
@@ -98,6 +106,18 @@ class TestUserDatabase(unittest.TestCase):
     def test_list_users_returns_id_and_login(self):
         self.cursor.rows = [(1, 'admin'), (2, 'user')]
         self.assertEqual(self.db.list_users(), [(1, 'admin'), (2, 'user')])
+
+    def test_bootstrap_creates_admin_with_default_password(self):
+        self.db._ensure_bootstrap_admin(self.cursor)
+        select, insert = self.cursor.calls
+        self.assertIn('SELECT', select[0])
+        self.assertEqual(insert[1][0], BOOTSTRAP_ADMIN_USER)
+        self.assertTrue(verify_password('Dzana', insert[1][1]))
+
+    def test_bootstrap_does_not_overwrite_existing_admin(self):
+        self.cursor.row = (1,)
+        self.db._ensure_bootstrap_admin(self.cursor)
+        self.assertEqual(len(self.cursor.calls), 1)
 
 
 if __name__ == '__main__':

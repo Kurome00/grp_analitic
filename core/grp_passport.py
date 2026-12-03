@@ -25,8 +25,8 @@ BASE_COLUMNS = ('type', 'lines_count', 'actual_life', 'design_life')
 # Колонки паспорта — добавляются только в конец таблицы.
 PASSPORT_COLUMNS = (
     'address', 'reg_number', 'accept_date', 'commission_date',
-    'regulator_type', 'body_material', 'pipe_material', 'has_coating',
-    'coating_type', 'manufacturer', 'pipeline_type', 'interlocked_with',
+    'regulator_type', 'body_material', 'pipe_material', 'inlet_pressure',
+    'outlet_pressure', 'manufacturer', 'pipeline_type', 'interlocked_with',
 )
 
 COLUMNS = BASE_COLUMNS + PASSPORT_COLUMNS
@@ -36,7 +36,7 @@ ROW_COLUMNS = ('id',) + COLUMNS
 
 # Поля формы и таблицы отчёта: (ключ, подпись, вид поля). Подписи — как в
 # разделе 1 паспорта. Вид поля: 'text' — строка, 'int' — целое,
-# 'years' — срок (показывается словами «20 лет»), 'choice' — выбор из списка.
+# 'years' — срок (показывается словами «20 лет»).
 # pipeline_type, interlocked_with, regulator_type, body_material, pipe_material
 # сохранены в БД (PASSPORT_COLUMNS), но не показываются в форме и отчёте.
 FIELDS: Tuple[Tuple[str, str, str], ...] = (
@@ -47,8 +47,8 @@ FIELDS: Tuple[Tuple[str, str, str], ...] = (
     ('commission_date', 'Дата ввода в эксплуатацию / последней полной замены '
                         '(ДД.ММ.ГГГГ)', 'text'),
     ('lines_count', 'Количество линий редуцирования', 'int'),
-    ('has_coating', 'Наличие антикоррозионного покрытия', 'choice'),
-    ('coating_type', 'Тип покрытия', 'text'),
+    ('inlet_pressure', 'Входное давление, МПа', 'text'),
+    ('outlet_pressure', 'Выходное давление, МПа', 'text'),
     ('manufacturer', 'Завод-изготовитель', 'text'),
 )
 
@@ -56,10 +56,6 @@ FIELDS: Tuple[Tuple[str, str, str], ...] = (
 # «Количество линий», сроки): сами базовые поля форма показывает отдельно,
 # своими подписями и проверками.
 FORM_FIELDS = tuple(item for item in FIELDS if item[0] in PASSPORT_COLUMNS)
-
-# Варианты поля «Наличие антикоррозионного покрытия»: пустое значение —
-# сведения не заполнены.
-COATING_CHOICES = ('', 'Да', 'Нет')
 
 # Поля-сроки пишутся словами, а не десятичной дробью.
 _LIFE_KEYS = frozenset(key for key, _label, kind in FIELDS if kind == 'years')

@@ -62,6 +62,8 @@ class ReportTemplateTests(unittest.TestCase):
             self.assertIn('Тестовый ГРП', text)
             self.assertIn('г. Тест, ул. Тестовая, 1', text)
             self.assertIn('29-53-TEST', text)
+            self.assertIn('Регистрационный номер ПОО: 29-53-TEST', text)
+            self.assertNotIn('рег.№', text)
             self.assertIn('28.11.2026', text)
             self.assertNotIn('ШРП №6', text)
             self.assertNotIn('Слонимгаз', text)

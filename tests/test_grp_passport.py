@@ -5,8 +5,9 @@
 * описание полей (FIELDS) покрывает все показываемые колонки паспорта и не
   содержит повторов — иначе поле молча пропадало бы из формы или из отчёта;
 * подписи и порядок полей совпадают с разделом 1 паспорта ГРП: наименование,
-  адрес, регистрационный номер, даты, линии редуцирования, покрытие,
-  изготовитель; сроки actual_life/design_life остались только в строке БД;
+  адрес, регистрационный номер, даты, линии редуцирования, давление на входе
+  и выходе, изготовитель; сроки actual_life/design_life остались только
+  в строке БД;
 * чтение идёт по индексу, посчитанному от ROW_COLUMNS, поэтому короткая строка
   (защитный запасной кортеж в вызывающем коде) не роняет ни форму, ни отчёт;
 * незаполненное поле в отчёте показывается прочерком.
@@ -36,8 +37,8 @@ SAMPLE = {
     'regulator_type': 'Регулятор давления РДБК-1М-50/35',
     'body_material': 'Алюминий',
     'pipe_material': 'Сталь',
-    'has_coating': 'Да',
-    'coating_type': 'Краска',
+    'inlet_pressure': '0,6',
+    'outlet_pressure': '0,3',
     'manufacturer': 'РУП "Белгазтехника"',
     'design_life': 20.0,
     'pipeline_type': 'Распределительный',
@@ -52,8 +53,8 @@ SAMPLE_LABELS = (
     'Дата приёмки в эксплуатацию (ДД.ММ.ГГГГ)',
     'Дата ввода в эксплуатацию / последней полной замены (ДД.ММ.ГГГГ)',
     'Количество линий редуцирования',
-    'Наличие антикоррозионного покрытия',
-    'Тип покрытия',
+    'Входное давление, МПа',
+    'Выходное давление, МПа',
     'Завод-изготовитель',
 )
 
@@ -98,11 +99,10 @@ class FieldsTests(unittest.TestCase):
         self.assertNotIn('actual_life', keys)
         self.assertNotIn('design_life', keys)
 
-    def test_coating_is_a_choice(self):
+    def test_pressures_are_text_fields(self):
         kinds = {key: kind for key, _label, kind in grp_passport.FIELDS}
-        self.assertEqual(kinds['has_coating'], 'choice')
-        self.assertIn('', grp_passport.COATING_CHOICES)
-        self.assertIn('Да', grp_passport.COATING_CHOICES)
+        self.assertEqual(kinds['inlet_pressure'], 'text')
+        self.assertEqual(kinds['outlet_pressure'], 'text')
 
     def test_base_columns_keep_their_order(self):
         """grp[0..4] зашиты в интерфейсе и отчёте — паспорт идёт только в конец."""
@@ -156,7 +156,7 @@ class ReadingTests(unittest.TestCase):
         values = grp_passport.values(_row(SAMPLE))
         self.assertEqual(values['address'], SAMPLE['address'])
         self.assertEqual(values['lines_count'], '1')
-        self.assertEqual(values['has_coating'], 'Да')
+        self.assertEqual(values['inlet_pressure'], '0,6')
 
     def test_values_hide_legacy_life_columns(self):
         values = grp_passport.values(_row(SAMPLE))
@@ -174,6 +174,8 @@ class ReportRowsTests(unittest.TestCase):
     def test_rows_carry_the_entered_values(self):
         rows = dict(grp_passport.report_rows(_row(SAMPLE)))
         self.assertEqual(rows['Адрес'], SAMPLE['address'])
+        self.assertEqual(rows['Входное давление, МПа'], '0,6')
+        self.assertEqual(rows['Выходное давление, МПа'], '0,3')
         self.assertEqual(rows['Дата приёмки в эксплуатацию (ДД.ММ.ГГГГ)'], '01.1981')
         self.assertNotIn('Закольцован с', rows)
         self.assertNotIn('Газопровод', rows)
@@ -187,7 +189,7 @@ class ReportRowsTests(unittest.TestCase):
     def test_empty_field_becomes_a_dash(self):
         rows = dict(grp_passport.report_rows(_row({'type': 'ГРП №1'})))
         self.assertEqual(rows['Адрес'], '—')
-        self.assertEqual(rows['Тип покрытия'], '—')
+        self.assertEqual(rows['Выходное давление, МПа'], '—')
 
     def test_all_fields_are_printed(self):
         """Ни одно введённое сведение не теряется по дороге в отчёт."""

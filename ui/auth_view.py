@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Optional
 
-from core.auth import normalize_username
+from core.auth import is_admin, normalize_username
 
 from .widgets_calc import attach_table_filter
 from .window_utils import fit_window
@@ -318,7 +318,7 @@ class UsersDialog:
         self.tree.pack(fill=tk.BOTH, expand=True)
         attach_table_filter(self.tree)
 
-        if current_user == 'admin':
+        if is_admin(current_user):
             form = tk.LabelFrame(outer, text='Новый пользователь',
                                  font=('Arial', 10, 'bold'), bg=CARD,
                                  fg=TEXT, padx=12, pady=10)

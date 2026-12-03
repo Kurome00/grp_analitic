@@ -17,10 +17,22 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher=ГРП
+; Путь установки может быть любым, в том числе с кириллицей и пробелами:
+; программа, встроенный PostgreSQL и схема ГРП работают с Unicode-путями.
+; По умолчанию — профиль пользователя, потому что PostgreSQL на Windows
+; нельзя запускать под администратором и не нужно писать в Program Files.
 DefaultDirName={localappdata}\Programs\GRP Analyzer
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
+; Сборка несёт 64-битный PostgreSQL, на 32-битной Windows она не заработает.
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+; Тот же мьютекс держит работающее приложение: мастер попросит его закрыть,
+; прежде чем перезаписывать файлы.
+AppMutex=Local\GRP_Analyzer_Instance
 PrivilegesRequired=lowest
+SetupLogging=yes
 OutputDir=..\release
 OutputBaseFilename=GRP_Analyzer_Setup
 Compression=lzma2/max

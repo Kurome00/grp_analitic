@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import hashlib
 import locale
 import os
 import socket
@@ -47,6 +48,9 @@ _mutex_handle = None
 # Заполняется bootstrap(); повторный вызов возвращает тот же результат.
 _status: Optional['EmbeddedStatus'] = None
 _started_by_us = False
+
+# Кэш путей PostgreSQL: {исходный путь: ASCII-путь (8.3 или junction)}.
+_ascii_dirs = {}
 
 
 @dataclass
@@ -104,8 +108,110 @@ def log_dir() -> str:
     return os.path.join(base, APP_DATA_NAME, 'logs')
 
 
+def _is_ascii_path(path: str) -> bool:
+    try:
+        path.encode('ascii')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _windows_short_path(path: str) -> str:
+    """Короткое 8.3-имя пути, если Windows его знает и оно ASCII."""
+    try:
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.GetShortPathNameW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+        kernel32.GetShortPathNameW.restype = ctypes.c_uint32
+        size = kernel32.GetShortPathNameW(path, None, 0)
+        if not size:
+            return path
+        buffer = ctypes.create_unicode_buffer(size)
+        if not kernel32.GetShortPathNameW(path, buffer, size):
+            return path
+        short = buffer.value
+        return short if _is_ascii_path(short) else path
+    except Exception:  # noqa: BLE001 — WinAPI недоступен, оставляем как есть
+        return path
+
+
+def _ascii_link(path: str) -> str:
+    """ASCII-junction на каталог, когда 8.3-имён нет.
+
+    Саму папку не копируем: junction занимает байты и абсолютно прозрачен
+    для PostgreSQL. Ссылка создаётся в первой ASCII-папке из окружения
+    (C:\\Users\\Public или C:\\ProgramData) — они доступны обычному
+    пользователю, права администратора не нужны.
+    """
+    digest = hashlib.sha1(
+        path.encode('utf-8', 'surrogatepass')).hexdigest()[:12]
+    bases = []
+    for variable in ('PUBLIC', 'PROGRAMDATA'):
+        base = os.environ.get(variable)
+        if base and _is_ascii_path(base):
+            bases.append(os.path.join(base, APP_DATA_NAME))
+    local = os.environ.get('LOCALAPPDATA')
+    if local and _is_ascii_path(local):
+        bases.append(os.path.join(local, APP_DATA_NAME))
+    temp = os.environ.get('TEMP')
+    if temp and _is_ascii_path(temp):
+        bases.append(temp)
+
+    for base in bases:
+        link = os.path.join(base, 'pgsql-' + digest)
+        if os.path.isdir(link):
+            return link
+        try:
+            os.makedirs(base, exist_ok=True)
+        except OSError:
+            continue
+        if os.path.lexists(link):
+            # Висячая ссылка от удалённой установки: убираем и делаем заново.
+            try:
+                os.rmdir(link)
+            except OSError:
+                continue
+        # Пути целиком в кавычках: так cmd не примет «&» и пробелы в имени
+        # папки за разделители команд. «%» экранируем, иначе cmd раскроет
+        # переменную окружения прямо внутри кавычек.
+        command = 'mklink /J "{}" "{}"'.format(
+            link.replace('%', '%%'), path.replace('%', '%%'))
+        try:
+            proc = subprocess.run(
+                command, shell=True, capture_output=True, timeout=30,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0 and os.path.isdir(link):
+            return link
+    return path
+
+
+def _ascii_dir(path: str) -> str:
+    """Путь без не-ASCII символов — требование PostgreSQL на Windows.
+
+    PostgreSQL 16 не запускается, если в пути к его bin/ или share/ есть
+    кириллица: initdb передаёт путь в UTF-8 и падает с «invalid byte
+    sequence for encoding UTF8». Сначала пробуем короткое 8.3-имя, затем
+    junction в ASCII-папке. Кэшируем результат: проверка не бесплатная,
+    а pg_ctl/initdb вызываются многократно.
+    """
+    if os.name != 'nt' or _is_ascii_path(path) or not os.path.isdir(path):
+        return path
+    resolved = _ascii_dirs.get(path)
+    if resolved is not None:
+        return resolved
+    resolved = _windows_short_path(path)
+    if not _is_ascii_path(resolved):
+        resolved = _ascii_link(path)
+    if not _is_ascii_path(resolved):
+        resolved = path
+    _ascii_dirs[path] = resolved
+    return resolved
+
+
 def _bin(name: str) -> str:
-    return os.path.join(pgsql_dir(), 'bin', name + '.exe')
+    return os.path.join(_ascii_dir(pgsql_dir()), 'bin', name + '.exe')
 
 
 def available() -> bool:

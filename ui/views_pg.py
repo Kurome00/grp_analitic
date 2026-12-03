@@ -5,10 +5,12 @@ from tkinter import ttk, messagebox, Toplevel, filedialog
 from datetime import datetime
 from typing import List, Optional
 
+from core.auth import is_admin
 from core.config import DB_CONFIG, part_norm
 from core import diagnostic_log
 from core import equipment_card
 from core import grp_passport
+from core import grp_scheme
 from core import repair_journal
 from core.lifetimes import DAYS_IN_YEAR, date_key, parse_date
 from core.models import Equipment
@@ -163,17 +165,12 @@ def _grp_passport_form(frame, values: dict = None):
     values = values or {}
     fields = list(grp_passport.FORM_FIELDS)
     widgets = {}
-    for row, (key, label, kind) in enumerate(fields):
+    for row, (key, label, _kind) in enumerate(fields):
         caption = tk.Label(frame, text=label + ':', font=("Arial", 10),
                            wraplength=320, justify=tk.LEFT, anchor=tk.W)
         caption.grid(row=row, column=0, sticky=tk.W, pady=4, padx=(0, 10))
         current = values.get(key, '')
-        if kind == 'choice':
-            widget = ttk.Combobox(frame, width=28, state='readonly',
-                                  values=list(grp_passport.COATING_CHOICES))
-            configure_combo_dropdown(widget, min_width=28)
-            widget.set(current)
-        elif key in ('accept_date', 'commission_date'):
+        if key in ('accept_date', 'commission_date'):
             widget = DateEntry(frame, width=32)
             widget.insert(0, current)
         else:
@@ -540,6 +537,7 @@ class GRPAppPG:
         self.current_user = current_user or ''
         self.db.current_user = self.current_user
         self.doc_analyzer = DocumentaryAnalyzer(self.db)
+        grp_scheme.scheme_dir()
         self.current_grp_id: Optional[int] = None
         self.current_grp_name: str = ""
         # Экраны основной области. Часть собирается один раз при запуске
@@ -734,7 +732,7 @@ class GRPAppPG:
             if scope == 'grp':
                 btn.config(state="normal" if enabled else "disabled")
             elif scope == 'admin':
-                allowed = self.current_user == 'admin'
+                allowed = is_admin(self.current_user)
                 btn.config(state="normal" if allowed else "disabled")
 
     def change_password(self):
@@ -744,7 +742,7 @@ class GRPAppPG:
 
     def manage_users(self):
         """Управление учётными записями (доступно администратору)."""
-        if self.current_user != 'admin':
+        if not is_admin(self.current_user):
             messagebox.showwarning(
                 "Недостаточно прав", "Управление пользователями доступно "
                 "только администратору.", parent=self.root)
@@ -893,18 +891,20 @@ class GRPAppPG:
         table_frame.pack(fill=tk.BOTH, expand=True, pady=6)
 
         columns = ("ID", "Тип объекта", "Линии редуц.",
-                   "Оборудование", "Рем. журнал")
+                   "Оборудование", "Рем. журнал", "Схема")
         widths = {"ID": 50, "Тип объекта": 250, "Линии редуц.": 90,
-                  "Оборудование": 100, "Рем. журнал": 90}
+                  "Оборудование": 100, "Рем. журнал": 90, "Схема": 90}
         tree = self._scroll_table(table_frame, columns, widths)
 
         def fill():
             tree.delete(*tree.get_children())
             for g in self._grp_rows():
+                scheme = self.db.get_grp_scheme(g[0])
                 tree.insert('', tk.END, values=(
                     g[0], g[1], g[2],
                     len(self.db.get_equipment_by_grp(g[0])),
                     self.db.count_replacements_by_grp(g[0]),
+                    '📄 PDF' if grp_scheme.exists(scheme) else '—',
                 ))
             if not tree.get_children():
                 self.statusbar.config(text="Список ГРП пуст — нажмите «Создать»")
@@ -915,6 +915,17 @@ class GRPAppPG:
                 messagebox.showwarning("Внимание", "Выберите ГРП из списка!")
                 return None
             return self.db.get_grp_by_id(int(tree.item(sel[0])['values'][0]))
+
+        def selected_scheme():
+            grp = selected_grp()
+            if grp is None:
+                return None
+            scheme = self.db.get_grp_scheme(grp[0])
+            if not grp_scheme.exists(scheme):
+                messagebox.showinfo("Схема не приложена",
+                                    "К выбранному ГРП схема не прикреплена.")
+                return None
+            return scheme
 
         def pick():
             grp = selected_grp()
@@ -941,8 +952,10 @@ class GRPAppPG:
                     f"Удалить ГРП '{grp[1]}' (ID={grp[0]})?\n"
                     f"Оборудование и история диагностик будут удалены!"):
                 return
+            scheme = self.db.get_grp_scheme(grp[0])
             try:
                 self.db.delete_grp(grp[0])
+                grp_scheme.remove(scheme)
             except Exception as e:
                 messagebox.showerror("Ошибка", f"Не удалось удалить ГРП:\n{e}")
                 return
@@ -951,7 +964,32 @@ class GRPAppPG:
             self.statusbar.config(text=f"ГРП '{grp[1]}' удалён")
             fill()
 
-        tree.bind('<Double-1>', lambda e: pick())
+        def open_scheme():
+            scheme = selected_scheme()
+            if scheme:
+                self._open_scheme(scheme)
+
+        def double_click(event):
+            column = tree.identify_column(event.x)
+            index = int(column[1:]) - 1 if column.startswith('#') else -1
+            is_scheme = 0 <= index < len(columns) and columns[index] == 'Схема'
+            if is_scheme:
+                open_scheme()
+            else:
+                pick()
+
+        def show_pdf_menu():
+            scheme = selected_scheme()
+            if not scheme:
+                return
+            menu = tk.Menu(buttons, tearoff=0, font=("Arial", 10))
+            menu.add_command(label="👁 Открыть", command=lambda: self._open_scheme(scheme))
+            menu.add_command(label="💾 Скачать", command=lambda: self._save_scheme_as(scheme))
+            menu.post(pdf_btn.winfo_rootx(),
+                      pdf_btn.winfo_rooty() + pdf_btn.winfo_height())
+            pdf_btn._pdf_menu = menu
+
+        tree.bind('<Double-1>', double_click)
         self._btn(buttons, "➕ Создать", self.add_grp, color='success',
                   font_size=10, padx=14).pack(side=tk.LEFT, padx=(0, 6))
         self._btn(buttons, "✏ Редактировать", edit, color='warning',
@@ -960,6 +998,9 @@ class GRPAppPG:
                   font_size=10, padx=14).pack(side=tk.LEFT, padx=6)
         self._btn(buttons, "🗂 Выбрать", pick, color='primary',
                   font_size=10, padx=14).pack(side=tk.LEFT, padx=6)
+        pdf_btn = self._btn(buttons, "📄 PDF", show_pdf_menu,
+                            color='neutral', font_size=10, padx=14)
+        pdf_btn.pack(side=tk.LEFT, padx=6)
         fill()
 
     def choose_grp(self):
@@ -1084,16 +1125,6 @@ class GRPAppPG:
         self.parts_card = tk.LabelFrame(self.grp_tab, text="🔩 Запчасти выбранного оборудования",
                                         font=("Arial", 10, "bold"), padx=12, pady=8)
         self.parts_card.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
-
-        parts_toolbar = tk.Frame(self.parts_card)
-        parts_toolbar.pack(fill=tk.X, pady=(0, 4))
-        self._btn(parts_toolbar, "➕ Добавить запчасть", self._add_part_to_selected,
-                  color='success', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
-        self._btn(parts_toolbar, "🕒 Срок службы запчасти",
-                  self._edit_selected_part_norm, color='warning',
-                  font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
-        self._btn(parts_toolbar, "🗑 Удалить", self._remove_selected_part,
-                  color='danger', font_size=9, padx=10).pack(side=tk.LEFT, padx=4)
 
         parts_frame = tk.Frame(self.parts_card)
         parts_frame.pack(fill=tk.BOTH, expand=True)
@@ -1565,7 +1596,7 @@ class GRPAppPG:
             f"Линии: {grp[2]}   |   {count}   |   "
             f"Ремонтный журнал: {getattr(self, '_home_replacements', 0)}\n"
             f"Адрес: {passport.get('address') or '—'}   |   "
-            f"Рег. №: {passport.get('reg_number') or '—'}"
+            f"Регистрационный номер ПОО: {passport.get('reg_number') or '—'}"
         )
 
     def _refresh_equipment_types(self):
@@ -3178,6 +3209,55 @@ class GRPAppPG:
                              pady=(0, 4))
         passport_widgets = _grp_passport_form(passport_holder, values=values)
 
+        scheme_card = tk.LabelFrame(form, text="📄 Схема ГРП (PDF)",
+                                    font=("Arial", 10, "bold"), padx=8, pady=6)
+        scheme_card.grid(row=4, column=0, columnspan=4, sticky='ew', pady=(10, 4))
+        current_scheme = self.db.get_grp_scheme(grp_id) if editing else None
+        scheme_name = tk.Label(scheme_card,
+                               text=current_scheme or "Схема не приложена",
+                               font=("Arial", 9), anchor=tk.W)
+        scheme_name.pack(anchor=tk.W)
+        scheme_buttons = tk.Frame(scheme_card)
+        scheme_buttons.pack(fill=tk.X, pady=(4, 0))
+        picked = {'path': None, 'remove': False}
+
+        def attach_scheme():
+            source = filedialog.askopenfilename(
+                title="Выберите схему ГРП (PDF)",
+                filetypes=[("PDF файлы", "*.pdf"), ("Все файлы", "*.*")])
+            if not source:
+                return
+            try:
+                grp_scheme.validate_pdf(source)
+            except ValueError as e:
+                messagebox.showerror("Ошибка", str(e))
+                return
+            picked['path'] = source
+            picked['remove'] = False
+            scheme_name.config(text=os.path.basename(source))
+
+        def detach_scheme():
+            picked['path'] = None
+            picked['remove'] = True
+            scheme_name.config(text="Схема не приложена")
+
+        self._btn(scheme_buttons, "📂 Прикрепить PDF", attach_scheme,
+                  color='primary', font_size=9, padx=10).pack(side=tk.LEFT, padx=(0, 6))
+        self._btn(scheme_buttons, "🗑 Убрать схему", detach_scheme,
+                  color='danger', font_size=9, padx=10).pack(side=tk.LEFT, padx=6)
+        if current_scheme:
+            self._btn(scheme_buttons, "👁 Открыть",
+                      lambda: self._open_scheme(current_scheme),
+                      color='neutral', font_size=9, padx=10).pack(side=tk.LEFT, padx=6)
+
+        def apply_scheme(target_id):
+            if picked['path']:
+                self.db.set_grp_scheme(
+                    target_id, grp_scheme.save(target_id, picked['path']))
+            elif picked['remove']:
+                self.db.set_grp_scheme(target_id, '')
+                grp_scheme.remove(current_scheme)
+
         def read_fields():
             """Поля формы → (тип, линии) или None."""
             grp_type = type_entry.get().strip()
@@ -3206,6 +3286,7 @@ class GRPAppPG:
                 if editing:
                     self.db.update_grp(grp_id, grp_type, lines, actual, design,
                                        passport=passport)
+                    apply_scheme(grp_id)
                     self.set_current_grp(grp_id)
                     self.statusbar.config(text=f"ГРП #{grp_id} обновлён")
                     messagebox.showinfo("Успех", "ГРП обновлён!")
@@ -3213,6 +3294,7 @@ class GRPAppPG:
 
                 new_id = self.db.add_grp(grp_type, lines, actual, design,
                                          passport=passport)
+                apply_scheme(new_id)
                 self.set_current_grp(new_id)
                 self.statusbar.config(text=f"Создан ГРП: {grp_type}")
                 messagebox.showinfo("Успех", "ГРП создан и сохранён!")
@@ -3274,6 +3356,35 @@ class GRPAppPG:
             self.statusbar.config(text=f"Word-отчёт по ГРП {grp_name} сохранён")
         except Exception as e:
             messagebox.showerror("Ошибка", f"Не удалось сформировать отчёт:\n{e}")
+
+    def _open_scheme(self, stored_name):
+        """Открыть приложенную схему ГРП в программе просмотра PDF."""
+        if not grp_scheme.exists(stored_name):
+            messagebox.showwarning("Схема не найдена",
+                                   "Файл схемы отсутствует в папке схем.")
+            return
+        try:
+            grp_scheme.open_file(stored_name)
+        except Exception as e:
+            messagebox.showerror("Не удалось открыть схему", str(e))
+
+    def _save_scheme_as(self, stored_name):
+        """Скачать схему: сохранить копию файла в выбранное место."""
+        if not grp_scheme.exists(stored_name):
+            messagebox.showwarning("Схема не найдена",
+                                   "Файл схемы отсутствует в папке схем.")
+            return
+        target = filedialog.asksaveasfilename(
+            title="Сохранить схему ГРП", defaultextension=".pdf",
+            filetypes=[("PDF файлы", "*.pdf")],
+            initialfile=os.path.basename(str(stored_name)))
+        if not target:
+            return
+        try:
+            grp_scheme.copy_to(stored_name, target)
+            self.statusbar.config(text=f"Схема сохранена: {target}")
+        except Exception as e:
+            messagebox.showerror("Не удалось сохранить схему", str(e))
 
     def _build_report(self, frame, grp_id: int, grp_name: str):
         """Экран отчёта: что попадёт в документ, и кнопка его сборки."""
